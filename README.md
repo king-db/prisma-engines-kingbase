@@ -1,4 +1,107 @@
-# Prisma Engines
+# Prisma 5 Engines — KingbaseES
+
+本仓库基于 Prisma Engines 5.22.0，接入金仓 KingbaseES MySQL、Oracle 两种兼容模式。应用安装和使用见配套的 [V5 框架仓库](https://github.com/king-db/prisma-orm-kingbase/tree/5.22.0_kingbase)。
+
+| 数据库模式      | Prisma provider   | 已验证环境      |
+| --------------- | ----------------- | --------------- |
+| MySQL 兼容模式  | `kingbase-mysql`  | R3 V009R003C018 |
+| Oracle 兼容模式 | `kingbase-oracle` | R2 V009R002C016 |
+
+## 适配范围
+
+- PSL：provider、原生类型、模型校验和连接器能力声明。
+- Quaint 与 SQL 方言：连接、参数绑定、结果转换、错误映射和事务。
+- 原生 Query Engine：执行 Prisma 查询，提供独立可执行文件及 Node-API 查询引擎库。
+- 原生 Schema Engine：迁移 SQL 生成与执行、数据库结构反查。
+- Schema Wasm：供框架构建时使用的模型解析、校验和格式化模块。
+
+V5 的连接 URL 在 `schema.prisma` 的 datasource 中配置，使用 `prisma-client-js` 生成客户端。本仓库保留原生 Rust 查询执行架构，不使用 V7 的 Query Compiler 与 JavaScript 查询解释器。
+
+## 获取源码与本地构建
+
+```sh
+git clone --branch 5.22.0_kingbase https://github.com/king-db/prisma-engines-kingbase.git
+cd prisma-engines-kingbase
+```
+
+后续命令在仓库根目录执行。Rust 工具链与目标由 `rust-toolchain.toml` 指定；Linux 需 C/C++ 编译工具、`pkg-config` 和 OpenSSL 开发库。Windows 需相应 MSVC 构建环境。Wasm 打包和校验还需要 Node.js、npm、Bash、`make`、`jq`，以及与 `Cargo.lock` 版本一致的 `wasm-bindgen-cli`。
+
+构建本机平台的三种原生引擎：
+
+```sh
+cargo build --release --locked \
+  -p schema-engine-cli -p query-engine -p query-engine-node-api \
+  --features query-engine/sql
+```
+
+Linux 使用已安装的系统 OpenSSL 时，可先在同一终端执行 `export OPENSSL_NO_VENDOR=1`。
+
+| 产物                | Linux                               | Windows                            |
+| ------------------- | ----------------------------------- | ---------------------------------- |
+| Schema Engine       | `target/release/schema-engine`      | `target/release/schema-engine.exe` |
+| Query Engine        | `target/release/query-engine`       | `target/release/query-engine.exe`  |
+| Node-API 查询引擎库 | `target/release/libquery_engine.so` | `target/release/query_engine.dll`  |
+
+默认查询运行时使用 Node-API 库；独立 Query Engine 用于 binary 运行方式。构建三种产物时显式启用 `query-engine/sql`，使独立查询引擎包含 SQL 连接器。
+
+## 原生引擎分发
+
+原生引擎按源码提交号和平台上传到 [KES 引擎发布仓库](https://github.com/king-db/prisma-engine-release)。框架默认下载镜像为 `https://king-db.github.io/prisma-engine-release`，目录结构保留：
+
+```text
+all_commits/<引擎提交号>/<平台>/<文件名>
+```
+
+每个原生文件均提供 `.gz` 压缩包、`.gz.sha256` 压缩包校验文件和 `.sha256` 原始文件校验文件。Linux Node-API 库分发时使用 `libquery_engine.so.node`，Windows 使用 `query_engine.dll.node`。
+
+先提交源码，再从该提交构建与打包，保证三种产物内嵌的提交号一致。在 Linux x64、OpenSSL 3 环境，可以使用仓库已有的打包工具：
+
+```sh
+python3 .github/workflows/utils/packageKingbaseArtifacts.py \
+  --platform debian-openssl-3.0.x \
+  --build-dir target/release \
+  --output-dir "target/engine-upload/all_commits/$(git rev-parse HEAD)/debian-openssl-3.0.x"
+```
+
+Windows 构建后使用相同脚本，将 `--platform` 改为 `windows`，并使用对应平台输出目录。脚本会检查三种引擎的提交号，并生成和校验压缩包；只打包本地文件，不自动上传。
+
+维护者手动将已校验文件上传发布仓库，启用对应下载服务后确认镜像 URL 可用，再更新框架的引擎修订。当前目录布局以 Debian OpenSSL 3 和 Windows 为例，其他平台需提供各自构建产物。源码 PR 合并不会自动上传新的 KES 原生引擎。
+
+## Schema Wasm 打包与发布
+
+本仓库发布 `@prisma-kb/prisma-schema-wasm`，供 V5 框架构建时使用；原生查询引擎与迁移引擎仍通过上述镜像分发。
+
+设置尚未发布过的 V5 包版本，再构建和校验：
+
+```sh
+export SCHEMA_WASM_VERSION="<待发布的新版本号>"
+make check-schema-wasm-package PROFILE=release SCHEMA_WASM_VERSION="$SCHEMA_WASM_VERSION"
+```
+
+此命令包含构建和基础校验，生成 `target/prisma-schema-wasm`，不要求提前重复运行 `make build-schema-wasm`。包名和版本可检查 `target/prisma-schema-wasm/package.json`。
+
+登录具有发布权限的 npm 账号，先模拟再正式发布：
+
+```sh
+npm publish ./target/prisma-schema-wasm --access public --tag legacy5 --dry-run
+npm publish ./target/prisma-schema-wasm --access public --tag legacy5
+```
+
+V5 使用 `legacy5` 标签。正式发布前还应通过该 Wasm 模块验证两种 KES provider 的模型解析；模型类型或校验行为有修改时，不应仅更新原生引擎。
+
+## 与框架配套更新
+
+1. 构建并上传所需平台的三种原生引擎，验证其下载 URL 与校验文件。
+2. Schema Wasm 有变化时发布新版本，更新框架 `packages/internals` 和 `packages/schema-files-loader` 的构建依赖与 lockfile。
+3. 更新框架 `packages/engines-version/package.json` 中的 `prisma.enginesVersion`，使其与镜像上已提供的源码提交一致。
+4. 构建并回归验证框架，准备和发布配套 V5 npm 包。
+
+只修改下载镜像地址不会更换框架固定的引擎提交，也不会改变已发布 npm 包的内容。
+
+下方保留上游开发文档供参考，KES 的构建和分发以上述说明为准。
+
+<details>
+<summary>上游 Prisma Engines 开发文档（英文）</summary>
 
 [![Query Engine](https://github.com/prisma/prisma-engines/actions/workflows/test-query-engine.yml/badge.svg)](https://github.com/prisma/prisma-engines/actions/workflows/test-query-engine.yml)
 [![Schema Engine + sql_schema_describer](https://github.com/prisma/prisma-engines/actions/workflows/test-schema-engine.yml/badge.svg)](https://github.com/prisma/prisma-engines/actions/workflows/test-schema-engine.yml)
@@ -19,23 +122,24 @@ and test them.
 
 This repository contains four engines:
 
-- *Query engine*, used by the client to run database queries from Prisma Client
-- *Schema engine*, used to create and run migrations and introspection
-- *Prisma Format*, used to format prisma files
+- _Query engine_, used by the client to run database queries from Prisma Client
+- _Schema engine_, used to create and run migrations and introspection
+- _Prisma Format_, used to format prisma files
 
-Additionally, the *psl* (Prisma Schema Language) is the library that defines how
+Additionally, the _psl_ (Prisma Schema Language) is the library that defines how
 the language looks like, how it's parsed, etc.
 
 You'll also find:
-- *libs*, for various (small) libraries such as macros, user facing errors,
-    various connector/database-specific libraries, etc.
+
+- _libs_, for various (small) libraries such as macros, user facing errors,
+  various connector/database-specific libraries, etc.
 - a `docker-compose.yml` file that's helpful for running tests and bringing up
-    containers for various databases
+  containers for various databases
 - a `flake.nix` file for bringing up all dependencies and making it easy to
-    build the code in this repository (the use of this file and `nix` is
-    entirely optional, but can be a good and easy way to get started)
+  build the code in this repository (the use of this file and `nix` is
+  entirely optional, but can be a good and easy way to get started)
 - an `.envrc` file to make it easier to set everything up, including the `nix
-    shell`
+  shell`
 
 ## Documentation
 
@@ -76,7 +180,7 @@ compiled binaries inside the repository root in the `target/debug` (without
 
 ## Prisma Schema Language
 
-The *Prisma Schema Language* is a library which defines the data structures and
+The _Prisma Schema Language_ is a library which defines the data structures and
 parsing rules for prisma files, including the available database connectors. For
 more technical details, please check the [library README](./psl/README.md).
 
@@ -86,23 +190,25 @@ also used as input for the query engine.
 
 ## Query Engine
 
-The *Query Engine* is how Prisma Client queries are executed. Here's a brief
+The _Query Engine_ is how Prisma Client queries are executed. Here's a brief
 description of what it does:
+
 - takes as inputs an annotated version of the Prisma Schema file called the
-    DataModeL (DML),
+  DataModeL (DML),
 - using the DML (specifically, the datasources and providers), it builds up a
-    [GraphQL](https://graphql.org) model for queries and responses,
+  [GraphQL](https://graphql.org) model for queries and responses,
 - runs as a server listening for GraphQL queries,
 - it translates the queries to the respective native datasource(s) and
-    returns GraphQL responses, and
+  returns GraphQL responses, and
 - handles all connections and communication with the native databases.
 
 When used through Prisma Client, there are two ways for the Query Engine to
 be executed:
+
 - as a binary, downloaded during installation, launched at runtime;
-    communication happens via HTTP (`./query-engine/query-engine`)
+  communication happens via HTTP (`./query-engine/query-engine`)
 - as a native, platform-specific Node.js addon; also downloaded during
-    installation (`./query-engine/query-engine-node-api`)
+  installation (`./query-engine/query-engine-node-api`)
 
 ### Usage
 
@@ -115,7 +221,7 @@ Notable environment flags:
 
 - `RUST_LOG_FORMAT=(devel|json)` sets the log format. By default outputs `json`.
 - `QE_LOG_LEVEL=(info|debug|trace)` sets the log level for the Query Engine. If
-    you need Query Graph debugging logs, set it to "trace"
+  you need Query Graph debugging logs, set it to "trace"
 - `FMT_SQL=1` enables logging _formatted_ SQL queries
 - `PRISMA_DML_PATH=[path_to_datamodel_file]` should point to the datamodel file
   location. This or `PRISMA_DML` is required for the Query Engine to run.
@@ -147,13 +253,15 @@ Navigate to `http://localhost:3000` to view the Grafana dashboard.
 
 ## Schema Engine
 
-The *Schema Engine* does a couple of things:
+The _Schema Engine_ does a couple of things:
+
 - creates new migrations by comparing the prisma file with the current state of
-    the database, in order to bring the database in sync with the prisma file
+  the database, in order to bring the database in sync with the prisma file
 - run these migrations and keeps track of which migrations have been executed
 - (re-)generate a prisma schema file starting from a live database
 
 The engine uses:
+
 - the prisma files, as the source of truth
 - the database it connects to, for diffing and running migrations, as well as
   keeping track of migrations in the `_prisma_migrations` table
@@ -168,13 +276,14 @@ a node package. You can read more [here](./prisma-schema-wasm/README.md).
 ## Debugging
 
 When trying to debug code, here's a few things that might be useful:
+
 - use the language server; being able to go to definition and reason about code
-    can make things a lot easier,
+  can make things a lot easier,
 - add `dbg!()` statements to validate code paths, inspect variables, etc.,
 - you can control the amount of logs you see, and where they come from using the
-    `RUST_LOG` environment variable; see [the documentation](https://docs.rs/env_logger/0.9.1/env_logger/#enabling-logging),
+  `RUST_LOG` environment variable; see [the documentation](https://docs.rs/env_logger/0.9.1/env_logger/#enabling-logging),
 - you can use the `test-cli` to test migration and introspection without having
-    to go through the `prisma` npm package.
+  to go through the `prisma` npm package.
 
 ## Testing
 
@@ -267,10 +376,12 @@ You can trigger releases from this repository to npm that can be used for testin
 
 Any branch name starting with `integration/` will, first, run the full test suite in GH Actions and, second, run the release workflow (build and upload engines to S3 & R2).
 To trigger the release on any other branch, you have two options:
+
 - Either run [build-engines](https://github.com/prisma/prisma-engines/actions/workflows/build-engines.yml) workflow on a specified branch manually.
 - Or add `[integration]` string anywhere in your commit messages/
 
 The journey through the pipeline is the same as a commit on the `main` branch.
+
 - It will trigger [`prisma/engines-wrapper`](https://github.com/prisma/engines-wrapper) and publish a new [`@prisma/engines-version`](https://www.npmjs.com/package/@prisma/engines-version) npm package but on the `integration` tag.
 - Which triggers [`prisma/prisma`](https://github.com/prisma/prisma) to create a `chore(Automated Integration PR): [...]` PR with a branch name also starting with `integration/`
 - Since in `prisma/prisma` we also trigger the publish pipeline when a branch name starts with `integration/`, this will publish all `prisma/prisma` monorepo packages to npm on the `integration` tag.
@@ -279,8 +390,9 @@ The journey through the pipeline is the same as a commit on the `main` branch.
 This end to end will take minimum ~1h20 to complete, but is completely automated :robot:
 
 Notes:
-- tests and publishing workflows are run in parallel in both `prisma/prisma-engines` and `prisma/prisma` repositories. So, it is possible that the engines would be published and only then test suite will 
-discover a defect. It is advised that to keep an eye on both test and publishing workflows.
+
+- tests and publishing workflows are run in parallel in both `prisma/prisma-engines` and `prisma/prisma` repositories. So, it is possible that the engines would be published and only then test suite will
+  discover a defect. It is advised that to keep an eye on both test and publishing workflows.
 
 #### Manual integration releases from this repository to npm
 
@@ -294,7 +406,6 @@ rust-analyzer. To avoid this. Open VSCode settings and search for `Check on Save
 ```
 --target-dir:/tmp/rust-analyzer-check
 ```
-
 
 ## Community PRs: create a local branch for a branch coming from a fork
 
@@ -318,3 +429,5 @@ git push --set-upstream origin integration/sql-nested-transactions --force
 ## Security
 
 If you have a security issue to report, please contact us at [security@prisma.io](mailto:security@prisma.io?subject=[GitHub]%20Prisma%202%20Security%20Report%20Engines)
+
+</details>
