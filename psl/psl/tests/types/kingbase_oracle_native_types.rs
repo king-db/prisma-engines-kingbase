@@ -712,3 +712,19 @@ fn decimal_alias_reuses_number_validation_and_rejects_incompatible_fields() {
         "not compatible with declared field type String",
     );
 }
+
+#[test]
+fn issue_41_positive_number_scale_requires_a_fractional_scalar() {
+    for (scalar, native) in [("Int", "Number(12,2)"), ("BigInt", "Number(18,2)")] {
+        let schema = format!("datasource db {{\n provider = \"kingbase-oracle\"\n url = \"kingbase-oracle://localhost/prisma\"\n}}\nmodel Item {{\n id Int @id\n value {scalar} @db.{native}\n}}");
+        let error = parse_unwrap_err(&schema);
+        assert!(error.contains("Use Decimal"), "{error}");
+    }
+    for (scalar, native) in [
+        ("Int", "Number(12,0)"),
+        ("BigInt", "Number(18,0)"),
+        ("Decimal", "Number(12,2)"),
+    ] {
+        assert_valid(&format!("datasource db {{\n provider = \"kingbase-oracle\"\n url = \"kingbase-oracle://localhost/prisma\"\n}}\nmodel Item {{\n id Int @id\n value {scalar} @db.{native}\n}}"));
+    }
+}

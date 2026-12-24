@@ -73,6 +73,7 @@ impl SqlRenderer for KingbaseMysqlFlavour {
         let AlterTable { table_ids, changes } = alter_table;
         let tables = schemas.walk(*table_ids);
         let mut lines = Vec::new();
+        let mut after = Vec::new();
 
         for change in changes {
             match change {
@@ -161,6 +162,14 @@ impl SqlRenderer for KingbaseMysqlFlavour {
                             )
                         {
                             lines.extend(render_alter_column_with_using(changes, new_default.as_ref(), columns));
+                            if changes.autoincrement_changed() {
+                                // R3 requires a separate statement for TYPE and MODIFY.
+                                after.push(format!(
+                                    "ALTER TABLE {} {}",
+                                    self.quote(tables.previous.name()),
+                                    render_modify_column(new_default.as_ref(), columns.next)
+                                ));
+                            }
                         } else {
                             lines.push(render_modify_column(new_default.as_ref(), columns.next));
                         }
@@ -177,11 +186,13 @@ impl SqlRenderer for KingbaseMysqlFlavour {
         if lines.is_empty() {
             Vec::new()
         } else {
-            vec![format!(
+            let mut statements = vec![format!(
                 "ALTER TABLE {} {}",
                 self.quote(tables.previous.name()),
                 lines.join(",\n    ")
-            )]
+            )];
+            statements.extend(after);
+            statements
         }
     }
 
@@ -412,13 +423,7 @@ fn render_fulltext_index(index: IndexWalker<'_>) -> String {
 fn render_column(col: TableColumnWalker<'_>) -> ddl::Column<'_> {
     let default = col
         .default()
-        .filter(|default| {
-            !matches!(
-                default.kind(),
-                DefaultKind::Sequence(_) | DefaultKind::DbGenerated(None)
-            ) && !matches!(col.column_type_family(), ColumnTypeFamily::Json)
-                && !matches!(col.column_type_family(), ColumnTypeFamily::Binary if !default.is_db_generated())
-        })
+        .filter(|default| default_can_be_rendered(col, default.inner()))
         .map(|default| render_default(col, default.inner()));
 
     ddl::Column {
@@ -513,14 +518,19 @@ fn render_column_type(column: TableColumnWalker<'_>) -> Cow<'static, str> {
     }
 }
 
+fn default_can_be_rendered(column: TableColumnWalker<'_>, default: &DefaultValue) -> bool {
+    !matches!(
+        default.kind(),
+        DefaultKind::Sequence(_) | DefaultKind::DbGenerated(None)
+    ) && !column.column_type_family().is_json()
+        && !matches!(column.column_type_family(), ColumnTypeFamily::Binary if !matches!(default.kind(), DefaultKind::DbGenerated(Some(_))))
+}
+
 fn render_modify_column(new_default: Option<&DefaultValue>, next_column: TableColumnWalker<'_>) -> String {
-    let column_type = Some(next_column.column_type().full_data_type.clone())
-        .filter(|type_name| !type_name.is_empty())
-        .map(Cow::Owned)
-        .unwrap_or_else(|| render_column_type(next_column));
+    let column_type = render_column_type(next_column);
 
     let default = new_default
-        .filter(|default| !default.is_empty_dbgenerated())
+        .filter(|default| default_can_be_rendered(next_column, default))
         .map(|default| render_default(next_column, default))
         .filter(|expression| !expression.is_empty())
         .map(|expression| format!(" DEFAULT {expression}"))
@@ -568,26 +578,22 @@ fn render_alter_column_with_using(
     let column_name = Quoted::KingbaseMysqlIdentifier(columns.previous.name());
     let target_type = render_column_type(columns.next);
     let using = render_using_expression(columns).expect("explicit cast support must have a USING expression");
-    let numeric_to_json = columns.next.column_type_family().is_json()
-        && columns
-            .previous
-            .column_native_type::<KingbaseMySqlType>()
-            .is_some_and(is_numeric);
     let mut clauses = Vec::new();
-    if numeric_to_json && columns.previous.default().is_some() {
-        // JSON defaults are ignored by schema diffing and column rendering.
-        // ALTER TYPE would otherwise try to cast the old numeric default.
+    let had_default = columns.previous.default().is_some();
+    if had_default {
+        // Defaults do not participate in USING. Remove them before conversion
+        // and reinstall only defaults supported by the destination type.
         clauses.push(format!("ALTER COLUMN {column_name} DROP DEFAULT"));
     }
     clauses.push(format!("ALTER COLUMN {column_name} TYPE {target_type} USING ({using})"));
 
-    if changes.default_changed() && !numeric_to_json {
+    if changes.default_changed() || had_default {
         match new_default {
-            Some(default) if !default.is_empty_dbgenerated() => clauses.push(format!(
+            Some(default) if default_can_be_rendered(columns.next, default) => clauses.push(format!(
                 "ALTER COLUMN {column_name} SET DEFAULT {default}",
                 default = render_default(columns.next, default),
             )),
-            _ => clauses.push(format!("ALTER COLUMN {column_name} DROP DEFAULT")),
+            _ => (),
         }
     }
 
@@ -673,6 +679,56 @@ fn render_default<'a>(column: TableColumnWalker<'a>, default: &'a DefaultValue) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn issue_11_modify_columns_render_public_types_from_catalog_snapshots() {
+        let mut schema = SqlSchema::default();
+        let namespace = schema.push_namespace("public".into());
+        let table = schema.push_table("orders".into(), namespace, None);
+        let enm = schema.push_enum(namespace, "Enum_status".into(), None);
+        schema.push_enum_variant(enm, "ready".into());
+        schema.push_enum_variant(enm, "done".into());
+        for (name, full, family, native, expected) in [
+            (
+                "status",
+                "Enum_status",
+                ColumnTypeFamily::Enum(enm),
+                None,
+                "ENUM('ready', 'done')",
+            ),
+            (
+                "count",
+                "uint4",
+                ColumnTypeFamily::Int,
+                Some(KingbaseMySqlType::UnsignedInt),
+                "INTEGER UNSIGNED",
+            ),
+            (
+                "large",
+                "uint8",
+                ColumnTypeFamily::BigInt,
+                Some(KingbaseMySqlType::UnsignedBigInt),
+                "BIGINT UNSIGNED",
+            ),
+        ] {
+            let mut tpe = sql::ColumnType::pure(family, sql::ColumnArity::Required);
+            tpe.full_data_type = full.into();
+            tpe.native_type = native.map(psl::datamodel_connector::NativeTypeInstance::new);
+            let column = schema.push_table_column(
+                table,
+                sql::Column {
+                    name: name.into(),
+                    tpe,
+                    auto_increment: false,
+                    description: None,
+                },
+            );
+            assert_eq!(
+                render_modify_column(None, schema.walk(column)),
+                format!("MODIFY `{name}` {expected} NOT NULL")
+            );
+        }
+    }
 
     #[test]
     fn prefix_indexes_keep_creation_and_constraint_ownership_aligned() {

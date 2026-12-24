@@ -82,7 +82,9 @@ pub(super) fn convert_row(row: &Row) -> crate::Result<Vec<Value<'static>>> {
                 }
             },
             KingbaseColumnType::Bytes(ty, v) => match ty {
-                KingbaseColumnTypeBytes::BYTEA | KingbaseColumnTypeBytes::ORACLE_BLOB => {
+                KingbaseColumnTypeBytes::BYTEA
+                | KingbaseColumnTypeBytes::ORACLE_BLOB
+                | KingbaseColumnTypeBytes::ORACLE_VARBINARY => {
                     let value: Option<Vec<u8>> = driver_result(row.try_get(index))?;
                     ValueType::Bytes(v.read(value.map(Cow::Owned)))
                 }
@@ -251,7 +253,7 @@ pub(crate) fn params_to_types(params: &[Value<'_>]) -> Vec<Type> {
                 ValueType::DateTime(_) => Type::TIMESTAMPTZ,
                 ValueType::Date(_) => Type::DATE,
                 ValueType::Time(_) => Type::TIME,
-                ValueType::Char(_) => Type::CHAR,
+                ValueType::Char(_) => Type::TEXT,
                 ValueType::Array(_) | ValueType::EnumArray(_, _) => Type::UNKNOWN,
             }
         })
@@ -325,28 +327,12 @@ impl ToSql for OracleParam<'_, '_> {
                 .map(BigDecimal::from)
                 .map(DecimalWrapper)
                 .map(|value| value.to_sql(ty, out)),
-            ValueType::Numeric(value) if ty == &Type::FLOAT4 => value.as_ref().map(|value| {
-                let float = value
-                    .to_string()
-                    .parse::<f32>()
-                    .ok()
-                    .filter(|value| value.is_finite())
-                    .ok_or_else(|| {
-                        Error::builder(ErrorKind::conversion("Decimal value is out of range for FLOAT4")).build()
-                    })?;
-                float.to_sql(ty, out)
-            }),
-            ValueType::Numeric(value) if ty == &Type::FLOAT8 => value.as_ref().map(|value| {
-                let float = value
-                    .to_string()
-                    .parse::<f64>()
-                    .ok()
-                    .filter(|value| value.is_finite())
-                    .ok_or_else(|| {
-                        Error::builder(ErrorKind::conversion("Decimal value is out of range for FLOAT8")).build()
-                    })?;
-                float.to_sql(ty, out)
-            }),
+            ValueType::Numeric(value) if ty == &Type::FLOAT4 => value
+                .as_ref()
+                .map(|value| crate::connector::kingbase_decimal::to_f32(value)?.to_sql(ty, out)),
+            ValueType::Numeric(value) if ty == &Type::FLOAT8 => value
+                .as_ref()
+                .map(|value| crate::connector::kingbase_decimal::to_f64(value)?.to_sql(ty, out)),
             ValueType::Numeric(value) => value
                 .as_ref()
                 .map(|value| DecimalWrapper(value.clone()).to_sql(ty, out)),
@@ -388,6 +374,10 @@ impl ToSql for OracleParam<'_, '_> {
                     .map_err(|error| -> Box<dyn std::error::Error + Sync + Send> { Box::new(error) })?;
                 uuid.to_sql(ty, out)
             }),
+            ValueType::Text(value) if matches!(*ty, Type::JSON | Type::JSONB) => value.as_ref().map(|value| {
+                let json: serde_json::Value = serde_json::from_str(value)?;
+                json.to_sql(ty, out)
+            }),
             ValueType::Text(value) => value.as_ref().map(|value| value.as_ref().to_sql(ty, out)),
             ValueType::Enum(value, _) => value.as_ref().map(|value| value.as_ref().to_sql(ty, out)),
             ValueType::Bytes(value) => value.as_ref().map(|value| value.as_ref().to_sql(ty, out)),
@@ -397,10 +387,29 @@ impl ToSql for OracleParam<'_, '_> {
             ValueType::DateTime(value) if matches!(*ty, Type::TEXT | Type::VARCHAR) => {
                 value.map(|value| value.to_rfc3339().to_sql(ty, out))
             }
+            ValueType::DateTime(value) if ty == &Type::DATE => value.map(|value| value.date_naive().to_sql(ty, out)),
+            ValueType::DateTime(value) if matches!(*ty, Type::TIME | Type::TIMETZ) => value.map(|value| {
+                value.time().to_sql(&Type::TIME, out)?;
+                if ty == &Type::TIMETZ {
+                    // DateTime values are UTC; TIMETZ appends seconds west of UTC.
+                    out.extend_from_slice(&0_i32.to_be_bytes());
+                }
+                Ok(IsNull::No)
+            }),
             ValueType::DateTime(value) if ty == &Type::TIMESTAMPTZ => value.map(|value| value.to_sql(ty, out)),
             ValueType::DateTime(value) => value.map(|value| value.naive_utc().to_sql(ty, out)),
             ValueType::Date(value) => value.map(|value| value.to_sql(ty, out)),
             ValueType::Time(value) => value.map(|value| value.to_sql(ty, out)),
+            ValueType::Char(value) if ty == &Type::CHAR => value.map(|value| {
+                if !value.is_ascii() {
+                    return Err(Error::builder(ErrorKind::conversion(
+                        "Cannot encode a non-ASCII character into one-byte CHAR",
+                    ))
+                    .build()
+                    .into());
+                }
+                (value as i8).to_sql(ty, out)
+            }),
             ValueType::Char(value) => value.map(|value| value.to_string().to_sql(ty, out)),
             ValueType::Array(_) | ValueType::EnumArray(_, _) => {
                 return Err(Error::builder(ErrorKind::QueryInvalidInput(
@@ -426,6 +435,110 @@ impl ToSql for OracleParam<'_, '_> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn issue_31_datetime_date_time_and_json_text_use_target_wire_formats() {
+        let instant = Utc.with_ymd_and_hms(2026, 1, 2, 12, 34, 56).unwrap();
+        for ty in [Type::DATE, Type::TIME, Type::TIMETZ] {
+            let mut buffer = BytesMut::new();
+            OracleParam(&Value::datetime(instant))
+                .to_sql_checked(&ty, &mut buffer)
+                .unwrap();
+            if ty == Type::DATE {
+                assert_eq!(buffer.len(), 4);
+                assert_eq!(chrono::NaiveDate::from_sql(&ty, &buffer).unwrap(), instant.date_naive());
+            } else {
+                assert_eq!(buffer.len(), if ty == Type::TIMETZ { 12 } else { 8 });
+                assert_eq!(
+                    chrono::NaiveTime::from_sql(&Type::TIME, &buffer[..8]).unwrap(),
+                    instant.time()
+                );
+                if ty == Type::TIMETZ {
+                    assert_eq!(&buffer[8..], &[0, 0, 0, 0]);
+                }
+            }
+            let mut buffer = BytesMut::new();
+            assert!(matches!(
+                OracleParam(&Value::null_datetime())
+                    .to_sql_checked(&ty, &mut buffer)
+                    .unwrap(),
+                IsNull::Yes
+            ));
+            assert!(buffer.is_empty());
+        }
+        for ty in [Type::JSON, Type::JSONB] {
+            let mut buffer = BytesMut::new();
+            OracleParam(&Value::text(r#"{"a":1}"#))
+                .to_sql_checked(&ty, &mut buffer)
+                .unwrap();
+            if ty == Type::JSONB {
+                assert_eq!(buffer[0], 1);
+            }
+            assert_eq!(
+                serde_json::Value::from_sql(&ty, &buffer).unwrap(),
+                serde_json::json!({"a":1})
+            );
+            assert!(OracleParam(&Value::text("invalid JSON"))
+                .to_sql_checked(&ty, &mut BytesMut::new())
+                .is_err());
+        }
+    }
+
+    #[test]
+    fn issue_35_varbinary_and_dynamic_raw_use_bytes_codecs_and_metadata() {
+        use super::super::column_type::column_type_from_type;
+        use kingbase_tokio_postgres::types::Kind;
+        let raw = Type::new("raw".into(), 99001, Kind::Simple, "sys".into());
+        for ty in [Type::ORACLE_VARBINARY, raw] {
+            assert_eq!(column_type_from_type(&ty), crate::connector::ColumnType::Bytes);
+            let bytes = vec![0, 1, 0x80, 0xff];
+            let mut buffer = BytesMut::new();
+            OracleParam(&Value::bytes(bytes.clone()))
+                .to_sql_checked(&ty, &mut buffer)
+                .unwrap();
+            assert_eq!(Vec::<u8>::from_sql(&ty, &buffer).unwrap(), bytes);
+            assert!(<Vec<u8> as FromSql>::accepts(&ty));
+            assert!(matches!(
+                OracleParam(&Value::null_bytes())
+                    .to_sql_checked(&ty, &mut BytesMut::new())
+                    .unwrap(),
+                IsNull::Yes
+            ));
+        }
+        for ty in [
+            Type::new("raw".into(), 99002, Kind::Simple, "public".into()),
+            Type::new("raw".into(), 99003, Kind::Domain(Type::INT4), "sys".into()),
+        ] {
+            assert_eq!(column_type_from_type(&ty), crate::connector::ColumnType::Unknown);
+        }
+    }
+
+    #[test]
+    fn issue_36_unicode_characters_use_text_and_explicit_byte_chars_are_checked() {
+        let value = Value::character('中');
+        assert_eq!(params_to_types(&[value.clone()]), vec![Type::TEXT]);
+        let mut buffer = BytesMut::new();
+        OracleParam(&value).to_sql_checked(&Type::TEXT, &mut buffer).unwrap();
+        assert_eq!(buffer.as_ref(), "中".as_bytes());
+        buffer.clear();
+        assert!(OracleParam(&value).to_sql_checked(&Type::CHAR, &mut buffer).is_err());
+        assert!(buffer.is_empty());
+        OracleParam(&Value::character('A'))
+            .to_sql_checked(&Type::CHAR, &mut buffer)
+            .unwrap();
+        assert_eq!(buffer.as_ref(), b"A");
+    }
+
+    #[test]
+    fn issue_15_extreme_decimal_float_exponents_are_rejected_without_expansion() {
+        for text in ["1e1000000000", "1e-1000000000"] {
+            for target in [Type::FLOAT4, Type::FLOAT8] {
+                let value = Value::numeric(text.parse::<bigdecimal::BigDecimal>().unwrap());
+                let mut out = BytesMut::new();
+                assert!(OracleParam(&value).to_sql_checked(&target, &mut out).is_err());
+                assert!(out.is_empty());
+            }
+        }
+    }
     use super::{params_to_types, DecimalWrapper, OracleParam, OracleTinyInt};
     use crate::ast::Value;
     use bytes::BytesMut;

@@ -9,6 +9,9 @@
 //! implement the [Queryable](trait.Queryable.html) trait for generalized
 //! querying interface.
 
+#[cfg(any(feature = "kingbase-mysql-native", feature = "kingbase-oracle-native"))]
+mod kingbase_decimal;
+
 mod column_type;
 mod connection_info;
 

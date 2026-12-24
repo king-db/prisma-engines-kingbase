@@ -134,8 +134,18 @@ pub(crate) use impl_default_TransactionCapable;
 
 /// Validate KES placeholders before typed preparation. Declaring types for
 /// unused values can otherwise make the server report those as parameters too.
-#[cfg(any(feature = "kingbase-mysql-native", feature = "kingbase-oracle-native"))]
+#[cfg(all(test, any(feature = "kingbase-mysql-native", feature = "kingbase-oracle-native")))]
 pub(crate) fn check_kingbase_parameter_count(sql: &str, actual: usize, mysql_mode: bool) -> crate::Result<()> {
+    check_kingbase_parameter_count_with_string_mode(sql, actual, mysql_mode, mysql_mode)
+}
+
+#[cfg(any(feature = "kingbase-mysql-native", feature = "kingbase-oracle-native"))]
+pub(crate) fn check_kingbase_parameter_count_with_string_mode(
+    sql: &str,
+    actual: usize,
+    mysql_mode: bool,
+    backslash_escapes: bool,
+) -> crate::Result<()> {
     use crate::error::{Error, ErrorKind};
     use std::collections::{HashMap, HashSet};
 
@@ -166,6 +176,7 @@ pub(crate) fn check_kingbase_parameter_count(sql: &str, actual: usize, mysql_mod
     let mut explicit = HashSet::new();
     let mut bindings = Vec::new();
     let mut first_word = None;
+    let mut subscripts = Vec::new();
     while pos < bytes.len() {
         // Oracle alternative literals can contain ordinary apostrophes.
         if !mysql_mode {
@@ -202,21 +213,20 @@ pub(crate) fn check_kingbase_parameter_count(sql: &str, actual: usize, mysql_mod
         }
         match bytes[pos] {
             b'\'' | b'"' | b'`' => {
-                pos = quoted_end(bytes, pos, bytes[pos], false);
+                pos = quoted_end(bytes, pos, bytes[pos], backslash_escapes && bytes[pos] == b'\'');
             }
             b'-' if bytes.get(pos + 1) == Some(&b'-') => {
                 pos = sql[pos..].find('\n').map_or(bytes.len(), |end| pos + end + 1);
             }
             b'#' if mysql_mode => {
-                let mut end = pos + 1;
-                while bytes.get(end).is_some_and(|byte| b"+-*/<>=~!@#%^&|?".contains(byte))
-                    && !bytes[end..].starts_with(b"--")
-                    && !bytes[end..].starts_with(b"/*")
-                {
-                    end += 1;
-                }
-                pos = if end > pos + 1 {
-                    end
+                let operator = ["#>>", "#>", "#-", "#="].into_iter().find(|operator| {
+                    sql[pos..].starts_with(operator)
+                        && !bytes
+                            .get(pos + operator.len())
+                            .is_some_and(|byte| b"+-*/<>=~!@#%^&|?".contains(byte))
+                });
+                pos = if let Some(operator) = operator {
+                    pos + operator.len()
                 } else {
                     sql[pos..].find('\n').map_or(bytes.len(), |end| pos + end + 1)
                 };
@@ -274,7 +284,10 @@ pub(crate) fn check_kingbase_parameter_count(sql: &str, actual: usize, mysql_mod
                 }
             }
             b'?' if mysql_mode => {
-                if bytes.get(pos + 1) == Some(&b'?') {
+                if bytes
+                    .get(pos + 1)
+                    .is_some_and(|next| matches!(next, b'?' | b'|' | b'&'))
+                {
                     pos += 2;
                 } else {
                     bindings.push(None);
@@ -293,11 +306,26 @@ pub(crate) fn check_kingbase_parameter_count(sql: &str, actual: usize, mysql_mod
                 }
                 let name = &sql[start..pos];
                 if !name.is_empty()
+                    && !(subscripts.last() == Some(&true) && name.bytes().all(|byte| byte.is_ascii_digit()))
                     && !(bytes.get(pos) == Some(&b'.')
                         && (name.eq_ignore_ascii_case("new") || name.eq_ignore_ascii_case("old")))
                 {
                     bindings.push(Some(name));
                 }
+            }
+            b'[' if !mysql_mode => {
+                // ARRAY[:1] contains a bind; arr[1:2] contains a slice bound.
+                let prefix = sql[..pos].trim_end();
+                let preceding_word = prefix.rsplit(|ch: char| !ch.is_alphanumeric() && ch != '_').next();
+                let nested_array = subscripts.last() == Some(&false)
+                    && prefix.chars().last().is_some_and(|ch| matches!(ch, '[' | ','));
+                subscripts
+                    .push(!nested_array && !preceding_word.is_some_and(|word| word.eq_ignore_ascii_case("array")));
+                pos += 1;
+            }
+            b']' if !mysql_mode => {
+                subscripts.pop();
+                pos += 1;
             }
             byte if byte.is_ascii_alphabetic() || byte == b'_' || !byte.is_ascii() => {
                 let start = pos;
@@ -341,6 +369,40 @@ pub(crate) fn check_kingbase_parameter_count(sql: &str, actual: usize, mysql_mod
 mod kingbase_parameter_validation_tests {
     use super::check_kingbase_parameter_count;
     use crate::error::ErrorKind;
+
+    #[test]
+    fn mysql_escaped_strings_do_not_add_parameters() {
+        assert!(check_kingbase_parameter_count(r"SELECT 'it\'s ? ?' WHERE id = ?", 1, true).is_ok());
+    }
+
+    #[test]
+    fn mysql_hash_comments_do_not_add_parameters() {
+        for sql in ["## TODO: why?\nSELECT 1", "#--- ?\nSELECT 1", "#?\nSELECT 1"] {
+            assert!(check_kingbase_parameter_count(sql, 0, true).is_ok(), "{sql}");
+        }
+    }
+
+    #[test]
+    fn mysql_json_operators_do_not_add_parameters() {
+        for operator in ["?|", "?&", "??", "#>", "#>>", "#-", "#="] {
+            let sql = format!("SELECT data {operator} array['a', 'b'] FROM t WHERE id = ?");
+            assert!(check_kingbase_parameter_count(&sql, 1, true).is_ok(), "{sql}");
+        }
+    }
+
+    #[test]
+    fn oracle_array_slices_preserve_numeric_and_named_parameters() {
+        for (sql, count) in [
+            ("SELECT arr[1:2] FROM t WHERE id = $1", 1),
+            ("SELECT arr[:2], arr[1:], arr[1:2][3:4] FROM t WHERE id = :id", 1),
+            ("SELECT arr[:end], arr[:2] FROM t WHERE id = :1", 2),
+            ("SELECT :1, :2, :name", 3),
+            ("SELECT ARRAY[:1, :2], arr[1:2] FROM t WHERE id = $3", 3),
+            ("SELECT ARRAY[[:1, :2], [:3, :4]], arr[1:2] FROM t", 4),
+        ] {
+            assert!(check_kingbase_parameter_count(sql, count, false).is_ok(), "{sql}");
+        }
+    }
 
     #[test]
     fn detects_missing_and_surplus_values_in_both_modes() {

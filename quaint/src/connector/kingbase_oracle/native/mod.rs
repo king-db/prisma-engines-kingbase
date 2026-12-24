@@ -20,7 +20,7 @@ use crate::{
     visitor::{KingbaseOracle as KingbaseOracleVisitor, Visitor},
 };
 use async_trait::async_trait;
-use futures::{future::FutureExt, Future, StreamExt};
+use futures::{future::FutureExt, Future};
 use kingbase_postgres_native_tls::MakeTlsConnector;
 use kingbase_tokio_postgres::{
     config::{ChannelBinding, LoadBalanceHosts, SslMode, SslNegotiation, TargetSessionAttrs},
@@ -31,7 +31,10 @@ use native_tls::{Certificate, Identity, TlsConnector};
 use percent_encoding::percent_decode;
 use std::{
     fs,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, RwLock,
+    },
     time::Duration,
 };
 use tokio::task::JoinHandle;
@@ -47,6 +50,7 @@ const DB_SYSTEM_NAME: &str = "kingbase";
 /// A native KingbaseES connection using Oracle-compatible database semantics.
 pub struct KingbaseOracle {
     client: Client,
+    backslash_escapes: Arc<RwLock<bool>>,
     handle: JoinHandle<()>,
     socket_timeout: Option<Duration>,
     pg_bouncer: bool,
@@ -62,6 +66,7 @@ impl KingbaseOracleUrl {
             return Err(Error::builder(ErrorKind::DatabaseUrlIsInvalid("missing Kingbase URL host".into())).build());
         }
         let mut config = Config::new();
+        let mut ports = Vec::new();
         let decode = |value: &str| {
             percent_decode(value.as_bytes())
                 .decode_utf8()
@@ -108,11 +113,15 @@ impl KingbaseOracleUrl {
                     }
                 }
                 // Preserve the driver's ordering for comma-separated authority hosts.
-                config.port(if index + 1 == hosts.len() { self.port() } else { 5432 });
+                ports.push(if index + 1 == hosts.len() {
+                    self.port()
+                } else {
+                    super::DEFAULT_KINGBASE_ORACLE_PORT
+                });
             }
         }
         if let Some(database) = self.dbname() {
-            config.dbname(decode(database)?);
+            config.dbname(database);
         }
 
         let params = &self.query_params;
@@ -121,9 +130,6 @@ impl KingbaseOracleUrl {
         }
         if let Some(password) = &params.password.0 {
             config.password(password);
-        }
-        if let Some(database) = &params.dbname {
-            config.dbname(database);
         }
         if let Some(options) = &params.options {
             config.options(options);
@@ -142,8 +148,21 @@ impl KingbaseOracleUrl {
         for address in &params.hostaddrs {
             config.hostaddr(*address);
         }
-        for port in &params.ports {
-            config.port(*port);
+        let host_count = config.get_hosts().len().max(config.get_hostaddrs().len());
+        if params.ports.is_empty() {
+            ports.resize(host_count, self.port());
+        } else if params.ports.len() == 1 {
+            ports = vec![params.ports[0]; host_count];
+        } else if params.ports.len() == host_count {
+            ports.clone_from(&params.ports);
+        } else {
+            return Err(Error::builder(ErrorKind::DatabaseUrlIsInvalid(
+                "number of ports must match number of hosts".into(),
+            ))
+            .build());
+        }
+        for port in ports {
+            config.port(port);
         }
         if let Some(timeout) = params.driver_connect_timeout {
             config.connect_timeout(timeout);
@@ -198,7 +217,9 @@ impl KingbaseOracleUrl {
         }
         config.pgbouncer_mode(self.pg_bouncer());
         let schema = self.schema().unwrap_or(super::DEFAULT_KINGBASE_ORACLE_SCHEMA);
-        config.search_path(format!("\"{}\"", schema.replace('"', "\"\"")));
+        if !self.pg_bouncer() {
+            config.search_path(format!("\"{}\"", schema.replace('"', "\"\"")));
+        }
         Ok(config)
     }
 }
@@ -208,7 +229,7 @@ impl KingbaseOracle {
         let config = url.to_config()?;
         let tls = make_tls_connector(url.ssl_params())?;
         let connect = config.connect(tls);
-        let (client, connection) = match url.connect_timeout() {
+        let (client, mut connection) = match url.connect_timeout() {
             Some(duration) => tokio::time::timeout(duration, connect)
                 .await
                 .map_err(|_| Error::builder(ErrorKind::Native(NativeErrorKind::ConnectTimeout)).build())?
@@ -216,18 +237,48 @@ impl KingbaseOracle {
             None => connect.await.map_err(convert_driver_error)?,
         };
 
+        let backslash_escapes = Arc::new(RwLock::new(
+            connection.parameter("standard_conforming_strings") == Some("off"),
+        ));
+        let connection_strings = Arc::clone(&backslash_escapes);
         let handle = tokio::spawn(
-            connection
-                .map(|result| {
-                    if let Err(error) = result {
-                        tracing::error!("Error in Kingbase Oracle connection: {error:?}");
-                    }
-                })
-                .with_current_subscriber(),
+            std::future::poll_fn(move |cx| {
+                // Serialize the setting update with scanner reads: query replies
+                // can wake another runtime thread before this poll finishes.
+                let mut escapes = connection_strings.write().unwrap();
+                let result = std::pin::Pin::new(&mut connection).poll(cx);
+                *escapes = connection.parameter("standard_conforming_strings") == Some("off");
+                result
+            })
+            .map(|result| {
+                if let Err(error) = result {
+                    tracing::error!("Error in Kingbase Oracle connection: {error:?}");
+                }
+            })
+            .with_current_subscriber(),
         );
+
+        if client.compatible_mode() != kingbase_tokio_postgres::CompatibleMode::Oracle {
+            return Err(Error::builder(ErrorKind::QueryInvalidInput(format!(
+                "kingbase-oracle requires Oracle compatibility mode; the driver detected {:?}. Verify database_mode and mode-detection permissions.", client.compatible_mode(),
+            ))).build());
+        }
+
+        if url.pg_bouncer() {
+            let schema = url.schema().unwrap_or(super::DEFAULT_KINGBASE_ORACLE_SCHEMA);
+            let sql = format!("SET search_path = \"{}\"", schema.replace('"', "\"\""));
+            let result = match url.socket_timeout() {
+                Some(duration) => tokio::time::timeout(duration, client.simple_query(&sql))
+                    .await
+                    .map_err(|_| Error::builder(ErrorKind::SocketTimeout).build())?,
+                None => client.simple_query(&sql).await,
+            };
+            driver_result(result)?;
+        }
 
         let connection = Self {
             client,
+            backslash_escapes,
             handle,
             socket_timeout: url.socket_timeout(),
             pg_bouncer: url.pg_bouncer(),
@@ -273,7 +324,12 @@ impl KingbaseOracle {
 
     async fn query_raw_impl(&self, sql: &str, params: &[Value<'_>], types: &[Type]) -> crate::Result<ResultSet> {
         Self::check_bind_variables_len(params)?;
-        check_kingbase_parameter_count(sql, params.len(), false)?;
+        check_kingbase_parameter_count_with_string_mode(
+            sql,
+            params.len(),
+            false,
+            *self.backslash_escapes.read().unwrap(),
+        )?;
 
         let statement = self.perform_io(self.client.prepare_typed(sql, types)).await?;
         if statement.params().len() != params.len() {
@@ -286,10 +342,7 @@ impl KingbaseOracle {
 
         let converted = conversion::convert_params(params);
         let parameter_refs = conversion::as_params(&converted);
-        let mut rows = Box::pin(
-            self.perform_io(self.client.query_raw(&statement, parameter_refs))
-                .await?,
-        );
+        let rows = self.perform_io(self.client.query(&statement, &parameter_refs)).await?;
 
         let names = statement
             .columns()
@@ -303,8 +356,8 @@ impl KingbaseOracle {
             .collect::<Vec<_>>();
         let mut result = ResultSet::new(names, types, Vec::new());
 
-        while let Some(row) = rows.next().await {
-            result.rows.push(conversion::convert_row(&driver_result(row)?)?);
+        for row in rows {
+            result.rows.push(conversion::convert_row(&row)?);
         }
 
         Ok(result)
@@ -312,7 +365,12 @@ impl KingbaseOracle {
 
     async fn execute_raw_impl(&self, sql: &str, params: &[Value<'_>], types: &[Type]) -> crate::Result<u64> {
         Self::check_bind_variables_len(params)?;
-        check_kingbase_parameter_count(sql, params.len(), false)?;
+        check_kingbase_parameter_count_with_string_mode(
+            sql,
+            params.len(),
+            false,
+            *self.backslash_escapes.read().unwrap(),
+        )?;
 
         let statement = self.perform_io(self.client.prepare_typed(sql, types)).await?;
         if statement.params().len() != params.len() {
@@ -522,5 +580,247 @@ impl Queryable for KingbaseOracle {
 
     fn requires_isolation_first(&self) -> bool {
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[tokio::test]
+    async fn issue_46_oracle_server_supports_native_on_conflict() {
+        use crate::{prelude::Queryable, single::Quaint, tests::test_api::kingbase_oracle::CONN_STR};
+        let conn = Quaint::new(CONN_STR.as_str()).await.unwrap();
+        conn.raw_cmd("CREATE TEMPORARY TABLE issue46(id INT PRIMARY KEY, name VARCHAR2(20))")
+            .await
+            .unwrap();
+        let rows = conn
+            .query_raw(
+                "INSERT INTO issue46 VALUES(1,'first'),(2,'second') ON CONFLICT DO NOTHING RETURNING id",
+                &[],
+            )
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 2);
+        let rows = conn.query_raw("INSERT INTO issue46 VALUES(1,'unused') ON CONFLICT(id) DO UPDATE SET id=3,name='updated' WHERE issue46.id=1 RETURNING CAST(id AS BIGINT),name", &[]).await.unwrap();
+        assert_eq!(rows.first().unwrap()[0].as_integer(), Some(3));
+        assert_eq!(rows.first().unwrap()[1].as_str(), Some("updated"));
+        assert!(conn
+            .query_raw(
+                "INSERT INTO issue46 VALUES(3,'ignored') ON CONFLICT(id) DO NOTHING RETURNING id",
+                &[]
+            )
+            .await
+            .unwrap()
+            .is_empty());
+    }
+
+    #[tokio::test]
+    async fn issue_18_server_foreign_key_errors_keep_the_constraint_name() {
+        let conn = Quaint::new(CONN_STR.as_str()).await.unwrap();
+        conn.raw_cmd(r#"CREATE TEMPORARY TABLE "v5_fk_parent" (id INTEGER PRIMARY KEY);
+          CREATE TEMPORARY TABLE "v5_fk_child" (parent INTEGER, CONSTRAINT "v5_fk_constraint" FOREIGN KEY (parent) REFERENCES "v5_fk_parent"(id))"#).await.unwrap();
+        let error = conn
+            .query_raw(
+                r#"INSERT INTO "v5_fk_child" VALUES ($1)"#,
+                &[crate::ast::Value::int32(99)],
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error.kind(), ErrorKind::ForeignKeyConstraintViolation { constraint: crate::error::DatabaseConstraint::Index(name) } if name == "v5_fk_constraint"),
+            "{error:?}"
+        );
+        assert_eq!(error.original_code(), Some("23503"));
+    }
+
+    use super::*;
+    use crate::{single::Quaint, tests::test_api::kingbase_oracle::CONN_STR};
+
+    #[tokio::test]
+    async fn issue_3_socket_timeout_covers_result_rows() {
+        let mut url = url::Url::parse(CONN_STR.as_str()).unwrap();
+        url.query_pairs_mut().append_pair("socket_timeout", "1");
+        let connection = KingbaseOracle::new(KingbaseOracleUrl::new(url).unwrap()).await.unwrap();
+        let result = tokio::time::timeout(
+            Duration::from_secs(5),
+            connection.query_raw("SELECT i AS value, REPEAT('x', 8192) AS padding, pg_sleep(CASE WHEN i = 128 THEN 2 ELSE 0 END)::TEXT AS delay FROM generate_series(1, 128) AS i", &[]),
+        )
+        .await
+        .expect("query result collection exceeded the socket timeout guard");
+        let Err(error) = result else {
+            panic!("query returned rows instead of honoring socket_timeout");
+        };
+        assert!(matches!(error.kind(), ErrorKind::SocketTimeout), "{error:?}");
+        connection.close().await;
+    }
+
+    #[tokio::test]
+    async fn issue_3_disconnect_during_result_read_marks_connection_unhealthy() {
+        let url = KingbaseOracleUrl::new(url::Url::parse(CONN_STR.as_str()).unwrap()).unwrap();
+        let connection = KingbaseOracle::new(url).await.unwrap();
+        let observer = Quaint::new(CONN_STR.as_str()).await.unwrap();
+        let pid = connection
+            .query_raw("SELECT pg_backend_pid() AS pid", &[])
+            .await
+            .unwrap();
+        let pid = pid.first().unwrap()[0].as_i32().unwrap();
+        let query = connection.query_raw("SELECT i AS value, REPEAT('x', 8192) AS padding, pg_sleep(CASE WHEN i = 128 THEN 10 ELSE 0 END)::TEXT AS delay FROM generate_series(1, 128) AS i /* issue_3_result_read */", &[]);
+        let interrupt = async {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    let active = observer
+                        .query_raw(
+                            &format!(
+                                "SELECT query, wait_event FROM sys_stat_activity WHERE pid = {pid} AND state = 'active'"
+                            ),
+                            &[],
+                        )
+                        .await
+                        .unwrap();
+                    if active.first().is_some_and(|row| {
+                        row[0].as_str().is_some_and(|sql| sql.contains("issue_3_result_read"))
+                            && row[1]
+                                .as_str()
+                                .is_some_and(|event| event.to_ascii_lowercase().contains("sleep"))
+                    }) {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("the test query did not start executing");
+            // Drop only this test connection's transport after execution starts.
+            connection.handle.abort();
+        };
+        let (result, ()) = tokio::time::timeout(Duration::from_secs(7), async { tokio::join!(query, interrupt) })
+            .await
+            .expect("disconnect did not unblock result collection");
+        let error = result.unwrap_err();
+        assert!(error.is_closed(), "{error:?}");
+        assert!(!connection.is_healthy(), "closed query connection was left healthy");
+    }
+}
+
+#[cfg(test)]
+mod remaining_issue_tests {
+    use crate::{prelude::Queryable, single::Quaint, tests::test_api::kingbase_oracle::CONN_STR, Value};
+    #[tokio::test]
+    async fn issue_35_raw_and_varbinary_roundtrip_with_metadata() {
+        let conn = Quaint::new(CONN_STR.as_str()).await.unwrap();
+        let raw = conn.query_raw("SELECT EXISTS(SELECT 1 FROM sys_type t JOIN sys_namespace n ON n.oid=t.typnamespace WHERE n.nspname='sys' AND t.typname='raw')", &[]).await.unwrap();
+        let mut natives = vec!["VARBINARY(16)"];
+        if raw.first().unwrap()[0].as_bool() == Some(true) {
+            natives.push("RAW(16)");
+        } else {
+            eprintln!("RAW extension type is absent on this R2 instance; its codec and metadata are covered by issue_35_varbinary_and_dynamic_raw_use_bytes_codecs_and_metadata.");
+        }
+        for native in natives {
+            conn.raw_cmd(&format!("CREATE TEMPORARY TABLE issue35(value {native})"))
+                .await
+                .unwrap();
+            conn.execute_raw(
+                "INSERT INTO issue35(value) VALUES ($1)",
+                &[Value::bytes(vec![0, 1, 0x80, 0xff])],
+            )
+            .await
+            .unwrap();
+            let rows = conn.query_raw("SELECT value FROM issue35", &[]).await.unwrap();
+            assert_eq!(rows.types(), vec![crate::connector::ColumnType::Bytes]);
+            assert_eq!(rows.first().unwrap()[0].as_bytes(), Some([0, 1, 0x80, 0xff].as_slice()));
+            assert_eq!(
+                conn.query_raw("SELECT value FROM issue35 WHERE 1=0", &[])
+                    .await
+                    .unwrap()
+                    .types(),
+                rows.types()
+            );
+            conn.raw_cmd("DROP TABLE issue35").await.unwrap();
+        }
+    }
+    #[tokio::test]
+    async fn issue_36_unicode_character_parameters_use_text() {
+        let conn = Quaint::new(CONN_STR.as_str()).await.unwrap();
+        let rows = conn
+            .query_raw_typed("SELECT $1", &[Value::character('中')])
+            .await
+            .unwrap();
+        assert_eq!(rows.first().unwrap()[0].as_str(), Some("中"));
+    }
+}
+
+#[cfg(test)]
+mod native_upsert_regressions {
+    use crate::{
+        ast::{Insert, OnConflict, Update},
+        prelude::*,
+        single::Quaint,
+        tests::test_api::kingbase_oracle::CONN_STR,
+    };
+    #[tokio::test]
+    async fn issue_46_native_upsert_ast_supports_returning_and_conflict_column_updates() {
+        let conn = Quaint::new(CONN_STR.as_str()).await.unwrap();
+        conn.raw_cmd("CREATE TEMPORARY TABLE issue46_ast(id INT PRIMARY KEY, name VARCHAR2(20))")
+            .await
+            .unwrap();
+        let insert: Insert<'_> = Insert::multi_into("issue46_ast", ["id", "name"])
+            .values((1, "first"))
+            .values((2, "second"))
+            .into();
+        let rows = conn
+            .query(
+                insert
+                    .on_conflict(OnConflict::DoNothing)
+                    .returning(["id", "name"])
+                    .into(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 2);
+        let insert: Insert<'_> = Insert::single_into("issue46_ast")
+            .value("id", 1)
+            .value("name", "unused")
+            .into();
+        let update = Update::table("issue46_ast")
+            .set("name", "updated")
+            .so_that(("issue46_ast", "id").equals(1));
+        let rows = conn
+            .query(
+                insert
+                    .on_conflict(OnConflict::Update(update, vec!["id".into()]))
+                    .returning(["name"])
+                    .into(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(rows.first().unwrap()[0].as_str(), Some("updated"));
+        let insert: Insert<'_> = Insert::single_into("issue46_ast")
+            .value("id", 1)
+            .value("name", "ignored")
+            .into();
+        let rows = conn
+            .query(
+                insert
+                    .on_conflict(OnConflict::Update(Update::table("issue46_ast"), vec!["id".into()]))
+                    .returning(["id"])
+                    .into(),
+            )
+            .await
+            .unwrap();
+        assert!(rows.is_empty());
+        let insert: Insert<'_> = Insert::single_into("issue46_ast")
+            .value("id", 1)
+            .value("name", "unused")
+            .into();
+        let update = Update::table("issue46_ast").set("id", 3).set("name", "moved");
+        let rows = conn
+            .query(
+                insert
+                    .on_conflict(OnConflict::Update(update, vec!["id".into()]))
+                    .returning(["name"])
+                    .into(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(rows.first().unwrap()[0].as_str(), Some("moved"));
     }
 }

@@ -29,20 +29,24 @@ fn read_batch_size(
     if ctx.is_kingbase_oracle() {
         use quaint::visitor::{KingbaseOracle, Visitor};
 
-        fn in_filters(filter: &Filter) -> (usize, usize) {
+        fn in_filters(filter: &Filter) -> (usize, usize, usize) {
             match filter {
                 Filter::Scalar(filter)
                     if matches!(filter.condition, ScalarCondition::In(_) | ScalarCondition::NotIn(_)) =>
                 {
-                    (1, filter.len())
+                    let width = match &filter.projection {
+                        ScalarProjection::Single(_) => 1,
+                        ScalarProjection::Compound(fields) => fields.len(),
+                    };
+                    (1, filter.len() * width, width)
                 }
-                Filter::And(filters) | Filter::Or(filters) => filters
-                    .iter()
-                    .map(in_filters)
-                    .fold((0, 0), |(count, size), (next_count, next_size)| {
-                        (count + next_count, size.max(next_size))
-                    }),
-                _ => (0, 0),
+                Filter::And(filters) | Filter::Or(filters) => filters.iter().map(in_filters).fold(
+                    (0, 0, 1),
+                    |(count, size, width), (next_count, next_size, next_width)| {
+                        (count + next_count, size + next_size, width.max(next_width))
+                    },
+                ),
+                _ => (0, 0, 1),
             }
         }
 
@@ -58,8 +62,8 @@ fn read_batch_size(
             );
             let (_, params) = KingbaseOracle::build(query)?;
             if params.len() > limit {
-                let (filter_count, filter_size) = args.filter.as_ref().map(in_filters).unwrap_or_default();
-                let remaining = limit.saturating_sub(params.len().saturating_sub(filter_size));
+                let (filter_count, filter_size, width) = args.filter.as_ref().map(in_filters).unwrap_or((0, 0, 1));
+                let remaining = limit.saturating_sub(params.len().saturating_sub(filter_size)) / width.max(1);
                 // The generic batcher clones the other filters for every batch.
                 // Shrinking one of several IN lists to fit the others can create
                 // thousands of copies of a large list. Keep multi-IN queries on
@@ -119,6 +123,10 @@ async fn get_single_record_joins(
         &selected_fields,
         ctx,
     );
+
+    #[cfg(feature = "kingbase-oracle")]
+    // QueryExt::find adds LIMIT 1 before sending the query.
+    check_join_query_parameter_limit(&query.clone().limit(1), ctx)?;
 
     let mut record = execute_find_one(conn, query, &idents, &field_names, ctx).await?;
 
@@ -238,15 +246,7 @@ async fn get_many_records_joins(
     let query = query_builder::select::SelectBuilder::build(query_arguments.clone(), &selected_fields, ctx);
 
     #[cfg(feature = "kingbase-oracle")]
-    if ctx.is_kingbase_oracle() {
-        use quaint::visitor::{KingbaseOracle, Visitor};
-        let (_, params) = KingbaseOracle::build(query.clone())?;
-        if ctx.max_bind_values.is_some_and(|limit| params.len() > limit) {
-            return Err(SqlError::QueryParameterLimitExceeded(
-                "Joined queries cannot be split into multiple queries.".into(),
-            ));
-        }
-    }
+    check_join_query_parameter_limit(&query, ctx)?;
 
     for item in conn.filter(query.into(), meta.as_slice(), ctx).await?.into_iter() {
         let mut record = Record::from(item);
@@ -264,6 +264,20 @@ async fn get_many_records_joins(
     }
 
     Ok(records)
+}
+
+#[cfg(all(feature = "kingbase-oracle", feature = "relation_joins"))]
+fn check_join_query_parameter_limit(query: &Select<'_>, ctx: &Context<'_>) -> crate::Result<()> {
+    if ctx.is_kingbase_oracle() {
+        use quaint::visitor::{KingbaseOracle, Visitor};
+        let (_, params) = KingbaseOracle::build(query.clone())?;
+        if ctx.max_bind_values.is_some_and(|limit| params.len() > limit) {
+            return Err(SqlError::QueryParameterLimitExceeded(
+                "Joined queries cannot be split into multiple queries.".into(),
+            ));
+        }
+    }
+    Ok(())
 }
 
 async fn get_many_records_wo_joins(
@@ -546,4 +560,197 @@ fn get_selection_indexes<'a>(
                 .map(|indexed_selection| (idx, indexed_selection))
         })
         .collect()
+}
+
+#[cfg(all(test, feature = "kingbase-oracle"))]
+mod kingbase_oracle_parameter_tests {
+    use super::*;
+    use quaint::{
+        prelude::ConnectionInfo,
+        visitor::{KingbaseOracle, Visitor},
+    };
+    use std::sync::Arc;
+
+    fn model() -> Model {
+        let schema = psl::parse_schema(
+            r#"
+            datasource db {
+                provider = "kingbase-oracle"
+                url = "kingbase-oracle://localhost/test"
+            }
+            model Item {
+                tenant Int
+                user Int
+                part Int
+                @@id([tenant, user, part])
+                @@map("v5_join_parameter_limit")
+            }
+        "#,
+        )
+        .unwrap();
+        query_structure::convert(Arc::new(schema)).find_model("Item").unwrap()
+    }
+
+    fn arguments(model: &Model, width: usize, rows: usize) -> QueryArguments {
+        let fields = ["tenant", "user", "part"]
+            .into_iter()
+            .take(width)
+            .map(|name| model.fields().find_from_scalar(name).unwrap())
+            .collect::<Vec<_>>();
+        let projection = if width == 1 {
+            ScalarProjection::Single(fields[0].clone())
+        } else {
+            ScalarProjection::Compound(fields)
+        };
+        let values = (0..rows)
+            .map(|n| {
+                if width == 1 {
+                    PrismaValue::Int(n as i64)
+                } else {
+                    PrismaValue::List((0..width).map(|column| PrismaValue::Int((n + column) as i64)).collect())
+                }
+            })
+            .collect();
+        let mut args = QueryArguments::new(model.clone());
+        args.filter = Some(Filter::Scalar(ScalarFilter {
+            projection,
+            condition: ScalarCondition::In(ConditionListValue::list(values)),
+            mode: QueryMode::Default,
+        }));
+        args
+    }
+
+    #[test]
+    fn compound_in_filters_budget_all_tuple_columns() {
+        let model = model();
+        let selected = model.primary_identifier();
+        let info = ConnectionInfo::from_url("kingbase-oracle://localhost/test").unwrap();
+        let ctx = Context::new(&info, None);
+        for (width, expected) in [(1, 32767), (2, 16383), (3, 10922)] {
+            let args = arguments(&model, width, 35000);
+            assert_eq!(read_batch_size(&model, &args, &selected, &ctx).unwrap(), Some(expected));
+            for batch in args.batched(expected) {
+                let query = read::get_records(
+                    &model,
+                    ModelProjection::from(&selected).as_columns(&ctx).mark_all_selected(),
+                    selected.virtuals(),
+                    batch,
+                    &ctx,
+                );
+                let (_, params) = KingbaseOracle::build(query).unwrap();
+                assert!(params.len() <= 32767, "batch had {} parameters", params.len());
+            }
+        }
+    }
+
+    #[test]
+    fn compound_in_filters_reserve_non_in_parameters() {
+        let model = model();
+        let selected = model.primary_identifier();
+        let info = ConnectionInfo::from_url("kingbase-oracle://localhost/test").unwrap();
+        let ctx = Context::new(&info, None);
+        let mut args = arguments(&model, 2, 35000);
+        let part = model.fields().find_from_scalar("part").unwrap();
+        args.filter = Some(Filter::And(vec![
+            args.filter.take().unwrap(),
+            part.greater_than(PrismaValue::Int(0)),
+            part.less_than(PrismaValue::Int(40000)),
+        ]));
+        let batch_size = read_batch_size(&model, &args, &selected, &ctx).unwrap().unwrap();
+        assert_eq!(batch_size, 16382);
+        for batch in args.batched(batch_size) {
+            let query = read::get_records(
+                &model,
+                ModelProjection::from(&selected).as_columns(&ctx).mark_all_selected(),
+                selected.virtuals(),
+                batch,
+                &ctx,
+            );
+            assert!(KingbaseOracle::build(query).unwrap().1.len() <= 32767);
+        }
+    }
+
+    #[test]
+    fn multiple_large_in_filters_still_fail_without_explosive_batching() {
+        let model = model();
+        let selected = model.primary_identifier();
+        let info = ConnectionInfo::from_url("kingbase-oracle://localhost/test").unwrap();
+        let ctx = Context::new(&info, None);
+        let mut args = arguments(&model, 1, 20000);
+        args.filter = Some(Filter::And(vec![
+            args.filter.take().unwrap(),
+            arguments(&model, 1, 20000).filter.unwrap(),
+        ]));
+        assert!(matches!(
+            read_batch_size(&model, &args, &selected, &ctx),
+            Err(SqlError::QueryParameterLimitExceeded(_))
+        ));
+    }
+
+    #[cfg(feature = "kingbase-oracle-native")]
+    #[tokio::test]
+    async fn single_and_many_join_reads_report_the_same_parameter_limit_error() {
+        let url = std::env::var("TEST_KINGBASE_ORACLE").unwrap();
+        let conn = quaint::single::Quaint::new(&url).await.unwrap();
+        conn.raw_cmd(
+            "CREATE TEMPORARY TABLE \"v5_join_parameter_limit\" (tenant INTEGER, \"user\" INTEGER, part INTEGER)",
+        )
+        .await
+        .unwrap();
+        let info = ConnectionInfo::from_url(&url).unwrap();
+        let ctx = Context::new(&info, None);
+        let model = model();
+        let selected = model.primary_identifier();
+        let args = arguments(&model, 1, 35000);
+        let single = get_single_record_joins(&conn, &model, args.filter.as_ref().unwrap(), &selected, &ctx).await;
+        assert!(
+            matches!(single, Err(SqlError::QueryParameterLimitExceeded(_))),
+            "{single:?}"
+        );
+        assert_eq!(
+            single
+                .unwrap_err()
+                .into_connector_error(&info)
+                .user_facing_error
+                .unwrap()
+                .error_code,
+            "P2029"
+        );
+        let many = get_many_records_joins(&conn, &model, args, &selected, &ctx).await;
+        assert!(
+            matches!(many, Err(SqlError::QueryParameterLimitExceeded(_))),
+            "{many:?}"
+        );
+        assert_eq!(
+            many.unwrap_err()
+                .into_connector_error(&info)
+                .user_facing_error
+                .unwrap()
+                .error_code,
+            "P2029"
+        );
+    }
+
+    #[cfg(feature = "kingbase-oracle-native")]
+    #[tokio::test]
+    async fn single_join_read_counts_the_implicit_limit_parameter() {
+        let url = std::env::var("TEST_KINGBASE_ORACLE").unwrap();
+        let conn = quaint::single::Quaint::new(&url).await.unwrap();
+        let info = ConnectionInfo::from_url(&url).unwrap();
+        let ctx = Context::new(&info, None);
+        let model = model();
+        let args = arguments(&model, 1, 32767);
+        let result = get_single_record_joins(
+            &conn,
+            &model,
+            args.filter.as_ref().unwrap(),
+            &model.primary_identifier(),
+            &ctx,
+        )
+        .await;
+        assert!(
+            matches!(result, Err(SqlError::QueryParameterLimitExceeded(_))),
+            "{result:?}"
+        );
+    }
 }

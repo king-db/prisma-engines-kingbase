@@ -31,6 +31,12 @@ pub(crate) fn convert_driver_error(error: kingbase_tokio_postgres::Error) -> Err
         return KingbaseOracleError::from(db_error).into();
     }
 
+    // ToSql errors wrap the original Quaint error. Recover ownership rather
+    // than rebuilding it, preserving its complete classification and metadata.
+    if std::error::Error::source(&error).is_some_and(|source| source.is::<Error>()) {
+        return *error.into_source().unwrap().downcast::<Error>().unwrap();
+    }
+
     if let Some(tls_error) = try_extracting_tls_error(&error) {
         return tls_error;
     }
@@ -115,4 +121,63 @@ fn try_extracting_io_error(error: &kingbase_tokio_postgres::Error) -> Option<Err
             ))))
         })
         .map(|kind| Error::builder(kind).build())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bytes::BytesMut;
+    use kingbase_postgres_types::{IsNull, ToSql, Type};
+
+    #[derive(Debug)]
+    struct InvalidParameter(u8);
+
+    impl ToSql for InvalidParameter {
+        fn to_sql(&self, _: &Type, _: &mut BytesMut) -> Result<IsNull, Box<dyn std::error::Error + Sync + Send>> {
+            let kind = match self.0 {
+                0 => ErrorKind::QueryInvalidInput("invalid test parameter".into()),
+                1 => ErrorKind::conversion("invalid test encoding"),
+                _ => ErrorKind::value_out_of_range("test parameter out of range"),
+            };
+            let mut error = Error::builder(kind);
+            error.set_original_code("test-code");
+            error.set_original_message("test-message");
+            Err(Box::new(error.build()))
+        }
+
+        fn accepts(_: &Type) -> bool {
+            true
+        }
+        kingbase_postgres_types::to_sql_checked!();
+    }
+
+    #[tokio::test]
+    async fn oracle_parameter_errors_keep_their_kind_and_metadata() {
+        use crate::{connector::KingbaseOracleUrl, tests::test_api::kingbase_oracle::CONN_STR};
+        let connection = super::super::KingbaseOracle::new(
+            KingbaseOracleUrl::new(url::Url::parse(CONN_STR.as_str()).unwrap()).unwrap(),
+        )
+        .await
+        .unwrap();
+        for tag in 0..3 {
+            let error = connection
+                .client
+                .query("SELECT $1::text", &[&InvalidParameter(tag)])
+                .await
+                .unwrap_err();
+            let error = convert_driver_error(error);
+            assert!(
+                matches!(
+                    (tag, error.kind()),
+                    (0, ErrorKind::QueryInvalidInput(_))
+                        | (1, ErrorKind::ConversionError(_))
+                        | (2, ErrorKind::ValueOutOfRange { .. })
+                ),
+                "{error:?}"
+            );
+            assert_eq!(error.original_code(), Some("test-code"));
+            assert_eq!(error.original_message(), Some("test-message"));
+        }
+        connection.close().await;
+    }
 }

@@ -67,7 +67,7 @@ impl SqlSchemaCalculatorFlavour for KingbaseOracleFlavour {
             ext.column_generations.insert(
                 column.id,
                 sql::kingbase_oracle::ColumnGeneration::OwnedSequence {
-                    namespace: column.table().namespace().unwrap_or("public").to_owned(),
+                    namespace: column.table().namespace().map(str::to_owned),
                     name: crate::sql_renderer::kingbase_oracle_renderer::sequence_name(
                         column.table().name(),
                         column.name(),

@@ -56,6 +56,10 @@ impl SqlSchemaDifferFlavour for KingbaseMysqlFlavour {
         false
     }
 
+    fn indexes_should_be_recreated_after_column_drop(&self) -> bool {
+        true
+    }
+
     fn can_rename_index(&self) -> bool {
         true
     }
@@ -93,6 +97,7 @@ impl SqlSchemaDifferFlavour for KingbaseMysqlFlavour {
                     columns.next.column_native_type::<KingbaseMySqlType>()
                 ),
                 (Some(KingbaseMySqlType::Int), Some(KingbaseMySqlType::BigInt))
+                    | (Some(KingbaseMySqlType::SmallInt), Some(KingbaseMySqlType::Int))
             ))
     }
 

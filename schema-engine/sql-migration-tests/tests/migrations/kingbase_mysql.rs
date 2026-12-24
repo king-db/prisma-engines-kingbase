@@ -1,3 +1,4 @@
+use schema_core::schema_connector::{DiffTarget, SchemaConnector};
 use sql_migration_tests::test_api::*;
 use sql_schema_describer::{ColumnTypeFamily, ForeignKeyAction};
 
@@ -1858,4 +1859,411 @@ fn foreign_keys_and_their_covering_index_can_be_deleted_together(api: TestApi) {
     api.assert_schema().assert_table("Transaction", |table| {
         table.assert_foreign_keys_count(0).assert_indexes_count(0)
     });
+}
+
+#[test_connector(tags(KingbaseMysql))]
+fn issue_11_catalog_target_diff_renders_enum_and_unsigned_modify_as_public_types(mut api: TestApi) {
+    use schema_core::schema_connector::DiffTarget;
+    let target = api.datamodel_with_provider(
+        r#"
+        model orders {
+            id Int @id
+            status Status
+            count Int @db.UnsignedInt
+            large BigInt @db.UnsignedBigInt
+        }
+        enum Status {
+            ready
+            done
+        }
+    "#,
+    );
+    api.schema_push(&target).send().assert_green();
+    api.raw_cmd("INSERT INTO orders VALUES (1, 'ready', 2, 3)");
+    let source = target
+        .replace("status Status", "status Status?")
+        .replace("count Int", "count Int?")
+        .replace("large BigInt", "large BigInt?");
+    let script = api.connector_diff(
+        DiffTarget::Datamodel(vec![("schema.prisma".into(), source.clone().into())]),
+        DiffTarget::Database,
+        None,
+    );
+    assert!(script.contains("ENUM('ready', 'done')"), "{script}");
+    assert!(script.contains("INTEGER UNSIGNED"), "{script}");
+    assert!(script.contains("BIGINT UNSIGNED"), "{script}");
+    api.schema_push(&source).send().assert_green();
+    api.raw_cmd(&script);
+    api.schema_push(&target).send().assert_green().assert_no_steps();
+    let row = api
+        .query_raw(
+            "SELECT status, CAST(count AS BIGINT), CAST(large AS BIGINT) FROM orders",
+            &[],
+        )
+        .into_single()
+        .unwrap();
+    assert!(
+        matches!(&row.at(0).unwrap().typed, quaint::ast::ValueType::Enum(Some(value), _) if value.inner() == "ready")
+    );
+    assert_eq!(row.at(1).unwrap().as_integer(), Some(2));
+    assert_eq!(row.at(2).unwrap().as_integer(), Some(3));
+}
+
+#[test_connector(tags(KingbaseMysql))]
+fn issue_24_recreated_column_restores_unique_and_regular_indexes(mut api: TestApi) {
+    let initial =
+        "model index_rebuild {\n id Int @id\n c Bytes? @db.Blob @unique\n @@index([c], map:\"kept_index\")\n}";
+    api.schema_push_w_datasource(initial).send().assert_green();
+    let next = initial.replace("Bytes? @db.Blob", "Int?");
+    let schema = api.datamodel_with_provider(&next);
+    let script = api.connector_diff(
+        DiffTarget::Database,
+        DiffTarget::Datamodel(vec![("schema.prisma".into(), schema.into())]),
+        None,
+    );
+    assert!(
+        script.contains("DROP COLUMN") && script.contains("ADD COLUMN"),
+        "{script}"
+    );
+    assert!(
+        script.contains("CREATE UNIQUE INDEX") && script.contains("CREATE INDEX"),
+        "{script}"
+    );
+    api.schema_push_w_datasource(&next)
+        .force(true)
+        .send()
+        .assert_executable();
+    api.assert_schema()
+        .assert_table("index_rebuild", |table| table.assert_indexes_count(2));
+    api.raw_cmd("INSERT INTO index_rebuild VALUES(1,7)");
+    assert!(tok(api.connector.db_execute("INSERT INTO index_rebuild VALUES(2,7)".into())).is_err());
+    api.schema_push_w_datasource(&next)
+        .send()
+        .assert_green()
+        .assert_no_steps();
+}
+
+#[test_connector(tags(KingbaseMysql))]
+fn issue_25_using_type_conversion_adds_and_removes_autoincrement(mut api: TestApi) {
+    for add in [true, false] {
+        let initial = format!(
+            "model auto_probe {{\n id Int @id @db.SmallInt {}\n}}",
+            if add { "" } else { "@default(autoincrement())" }
+        );
+        api.schema_push_w_datasource(&initial).send().assert_green();
+        api.raw_cmd("INSERT INTO auto_probe(id) VALUES(41)");
+        let next = format!(
+            "model auto_probe {{\n id Int @id {}\n}}",
+            if add { "@default(autoincrement())" } else { "" }
+        );
+        api.schema_push_w_datasource(&next)
+            .force(true)
+            .send()
+            .assert_executable();
+        if add {
+            api.raw_cmd("INSERT INTO auto_probe DEFAULT VALUES");
+            api.query_raw("SELECT MAX(id) AS id FROM auto_probe", &[])
+                .assert_single_row(|row| row.assert_int_value("id", 42));
+        } else {
+            let row = api.query_raw("SELECT extra FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='auto_probe' AND column_name='id'",&[]).into_single().unwrap();
+            assert_ne!(row.get("extra").unwrap().as_str(), Some("auto_increment"));
+            let row = api
+                .query_raw(
+                    "SELECT count(*) AS n FROM information_schema.sequences WHERE sequence_schema=current_schema()",
+                    &[],
+                )
+                .into_single()
+                .unwrap();
+            assert_eq!(row.get("n").unwrap().as_integer(), Some(0));
+        }
+        api.schema_push_w_datasource(&next)
+            .send()
+            .assert_green()
+            .assert_no_steps();
+        api.raw_cmd("DROP TABLE auto_probe");
+    }
+}
+
+#[test_connector(tags(KingbaseMysql), preview_features("fullTextIndex"))]
+fn issue_26_multi_column_fulltext_indexes_remain_stable(mut api: TestApi) {
+    for count in [3, 4] {
+        let columns = (0..count)
+            .map(|n| format!("c{n} String @db.Text"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let names = (0..count).map(|n| format!("c{n}")).collect::<Vec<_>>();
+        let schema = format!(
+            "model fts_probe {{\n id Int @id\n{columns}\n @@fulltext([{}])\n}}",
+            names.join(",")
+        );
+        api.schema_push_w_datasource(&schema).send().assert_green();
+        api.assert_schema().assert_table("fts_probe", |table| {
+            table.assert_index_on_columns(&names.iter().map(String::as_str).collect::<Vec<_>>(), |index| {
+                index.assert_is_fulltext()
+            })
+        });
+        api.schema_push_w_datasource(&schema)
+            .send()
+            .assert_green()
+            .assert_no_steps();
+        api.raw_cmd("DROP TABLE fts_probe");
+    }
+}
+
+#[test_connector(tags(KingbaseMysql))]
+fn issue_28_using_type_conversion_clears_old_defaults_before_casting(mut api: TestApi) {
+    for (before, after) in [
+        ("String? @default(\"abc\")", "Json?"),
+        ("String? @default(\"123\")", "Decimal? @db.Decimal(10,2)"),
+        ("DateTime? @default(now())", "Decimal? @db.Decimal(16,2)"),
+    ] {
+        let initial = format!("model default_probe {{\n id Int @id\n value {before}\n}}");
+        api.schema_push_w_datasource(&initial).send().assert_green();
+        let next = format!("model default_probe {{\n id Int @id\n value {after}\n}}");
+        let schema = api.datamodel_with_provider(&next);
+        let script = api.connector_diff(
+            DiffTarget::Database,
+            DiffTarget::Datamodel(vec![("schema.prisma".into(), schema.into())]),
+            None,
+        );
+        assert!(
+            script.find("DROP DEFAULT").unwrap() < script.find(" TYPE ").unwrap(),
+            "{script}"
+        );
+        api.schema_push_w_datasource(&next)
+            .force(true)
+            .send()
+            .assert_executable();
+        let row=api.query_raw("SELECT column_default FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='default_probe' AND column_name='value'",&[]).into_single().unwrap();
+        assert!(row.get("column_default").unwrap().is_null());
+        api.schema_push_w_datasource(&next)
+            .send()
+            .assert_green()
+            .assert_no_steps();
+        api.raw_cmd("DROP TABLE default_probe");
+    }
+}
+
+#[test_connector(tags(KingbaseMysql, KingbaseOracle))]
+fn issue_22_create_drop_and_shadow_replay_use_the_effective_database(api: TestApi) {
+    use quaint::{prelude::Queryable, single::Quaint};
+    use schema_core::schema_connector::ConnectorParams;
+    use sql_schema_connector::SqlSchemaConnector;
+    for query_override in [true, false] {
+        let mode = if api.is_kingbase_mysql() { "mysql" } else { "oracle" };
+        let database = format!(
+            "v5_issue22_{mode}_{}",
+            if query_override { "query" } else { "space db" }
+        );
+        let mut url: url::Url = api.connection_string().parse().unwrap();
+        url.set_path(if query_override { "/unused_path" } else { &database });
+        let params = url
+            .query_pairs()
+            .filter(|(key, _)| key != "dbname")
+            .map(|(k, v)| (k.into_owned(), v.into_owned()))
+            .collect::<Vec<_>>();
+        url.query_pairs_mut().clear().extend_pairs(params);
+        if query_override {
+            url.query_pairs_mut().append_pair("dbname", &database);
+        }
+        let mut connector = if api.is_kingbase_mysql() {
+            SqlSchemaConnector::new_kingbase_mysql()
+        } else {
+            SqlSchemaConnector::new_kingbase_oracle()
+        };
+        connector
+            .set_params(ConnectorParams {
+                connection_string: url.to_string(),
+                preview_features: Default::default(),
+                shadow_database_connection_string: None,
+            })
+            .unwrap();
+        assert_eq!(tok(connector.create_database()).unwrap(), database);
+        let conn = tok(Quaint::new(url.as_str())).unwrap();
+        let row = tok(conn.query_raw("SELECT current_database() AS name", &[]))
+            .unwrap()
+            .into_single()
+            .unwrap();
+        assert_eq!(row["name"].as_str(), Some(database.as_str()));
+        let mut engine = api.new_engine_with_connection_strings(url.to_string(), None);
+        let migrations = api.create_migrations_directory();
+        let initial = api.datamodel_with_provider("model issue22 {\n id Int @id\n}");
+        engine.create_migration("init", &initial, &migrations).send_sync();
+        engine
+            .apply_migrations(&migrations)
+            .send_sync()
+            .assert_applied_migrations(&["init"]);
+        tok(conn.raw_cmd("INSERT INTO issue22(id) VALUES(7)")).unwrap();
+        let next = initial.replace("id Int @id", "id Int @id\n label String?");
+        engine.create_migration("next", &next, &migrations).send_sync();
+        let row = tok(conn.query_raw("SELECT id FROM issue22", &[]))
+            .unwrap()
+            .into_single()
+            .unwrap();
+        assert!(row["id"].as_numeric().is_some() || row["id"].as_integer() == Some(7));
+        drop(engine);
+        drop(conn);
+        tok(connector.drop_database()).unwrap();
+        let row = api
+            .query_raw(
+                "SELECT count(*)::BIGINT AS n FROM sys_database WHERE datname=$1",
+                &[quaint::Value::text(database)],
+            )
+            .into_single()
+            .unwrap();
+        assert_eq!(row["n"].as_integer(), Some(0));
+    }
+}
+
+#[test_connector(tags(KingbaseMysql))]
+fn issue_30_int64_parameters_bind_to_small_native_types(mut api: TestApi) {
+    use quaint::Value;
+    for (native, value, expected) in [
+        ("TINYINT", -128, "-128"),
+        ("TINYINT", 127, "127"),
+        ("BOOL", 1, "1"),
+        ("pg_catalog.bool", 1, "1"),
+        ("pg_catalog.bool", 0, "0"),
+        // R3 casts a MySQL BIT value to its byte representation as TEXT.
+        ("BIT(1)", 1, "\u{1}"),
+    ] {
+        let sql = format!("SELECT CAST(CAST($1 AS {native}) AS TEXT) AS value");
+        api.query_raw(&sql, &[Value::int64(value)])
+            .assert_single_row(|row| row.assert_text_value("value", expected));
+        let result = api.query_raw(&sql, &[Value::null_int64()]).into_single().unwrap();
+        assert!(result.get("value").unwrap().is_null());
+    }
+}
+
+#[test_connector(tags(KingbaseMysql, KingbaseOracle))]
+fn issue_33_pgbouncer_connections_initialize_schema_after_startup(mut api: TestApi) {
+    use quaint::{prelude::Queryable, single::Quaint};
+    api.raw_cmd(r#"CREATE SCHEMA "pool tenant""#);
+    let mut url: url::Url = api.connection_string().parse().unwrap();
+    url.query_pairs_mut()
+        .clear()
+        .append_pair("schema", "pool tenant")
+        .append_pair("pgbouncer", "true");
+    let conn = tok(Quaint::new(url.as_str())).unwrap();
+    let row = tok(conn.query_raw("SELECT current_schema() AS name", &[]))
+        .unwrap()
+        .into_single()
+        .unwrap();
+    assert_eq!(row.get("name").unwrap().as_str(), Some("pool tenant"));
+}
+
+#[test_connector(tags(KingbaseMysql))]
+fn issue_37_alter_columns_omit_client_json_and_binary_literal_defaults(mut api: TestApi) {
+    for (before, after) in [
+        ("Json?", "Json @default(\"{}\")"),
+        ("Bytes?", "Bytes @default(\"aGVsbG8=\")"),
+        ("String?", "Json? @default(\"{}\")"),
+        ("String?", "Bytes? @default(\"aGVsbG8=\")"),
+    ] {
+        let initial = format!("model literal_default {{\n id Int @id\n value {before}\n}}");
+        api.schema_push_w_datasource(&initial).send().assert_green();
+        let next = format!("model literal_default {{\n id Int @id\n value {after}\n}}");
+        let schema = api.datamodel_with_provider(&next);
+        let script = api.connector_diff(
+            DiffTarget::Database,
+            DiffTarget::Datamodel(vec![("schema.prisma".into(), schema.into())]),
+            None,
+        );
+        assert!(
+            !script.contains("DEFAULT {}") && !script.contains("DEFAULT aGVsbG8="),
+            "{script}"
+        );
+        api.schema_push_w_datasource(&next).send().assert_green();
+        api.schema_push_w_datasource(&next)
+            .send()
+            .assert_green()
+            .assert_no_steps();
+        api.raw_cmd("DROP TABLE literal_default");
+    }
+}
+
+#[test_connector(tags(KingbaseMysql))]
+fn issue_40_transaction_variants_keep_logical_index_names_current(mut api: TestApi) {
+    use quaint::{
+        error::{DatabaseConstraint, ErrorKind},
+        prelude::Queryable,
+        single::Quaint,
+    };
+    api.raw_cmd("CREATE TABLE tx_names(id INT); CREATE UNIQUE INDEX `_prisma_idx_txcache` ON tx_names(id); COMMENT ON INDEX `_prisma_idx_txcache` IS 'prisma:logical-index:before'; INSERT INTO tx_names VALUES(1)");
+    let conn = tok(Quaint::new(api.connection_string())).unwrap();
+    for (begin, end) in [
+        ("START TRANSACTION", "ROLLBACK TRANSACTION"),
+        (" /* before */ BEGIN ISOLATION LEVEL READ COMMITTED", "COMMIT WORK"),
+    ] {
+        api.raw_cmd("COMMENT ON INDEX `_prisma_idx_txcache` IS 'prisma:logical-index:before'");
+        tok(conn.raw_cmd(begin)).unwrap();
+        tok(conn.raw_cmd("SAVEPOINT s; ROLLBACK WORK TO SAVEPOINT s")).unwrap();
+        let error = tok(conn.execute_raw("INSERT INTO tx_names VALUES(1)", &[])).unwrap_err();
+        assert!(
+            matches!(error.kind(),ErrorKind::UniqueConstraintViolation {constraint:DatabaseConstraint::Index(name)} if name=="before"),
+            "{error:?}"
+        );
+        tok(conn.raw_cmd(end)).unwrap();
+        api.raw_cmd("COMMENT ON INDEX `_prisma_idx_txcache` IS 'prisma:logical-index:after'");
+        let error = tok(conn.execute_raw("INSERT INTO tx_names VALUES(1)", &[])).unwrap_err();
+        assert!(
+            matches!(error.kind(),ErrorKind::UniqueConstraintViolation {constraint:DatabaseConstraint::Index(name)} if name=="after"),
+            "{error:?}"
+        );
+    }
+    tok(conn.raw_cmd("BEGIN; SELECT 1; COMMIT;")).unwrap();
+    let error = tok(conn.raw_cmd("BEGIN; INSERT INTO tx_names VALUES(1)")).unwrap_err();
+    assert!(
+        matches!(error.kind(),ErrorKind::UniqueConstraintViolation {constraint:DatabaseConstraint::Index(name)} if name=="after"),
+        "{error:?}"
+    );
+    tok(conn.raw_cmd("ROLLBACK")).unwrap();
+}
+
+#[test_connector(tags(KingbaseMysql))]
+fn issue_23_unbounded_catalog_columns_replay_without_narrowing(mut api: TestApi) {
+    api.raw_cmd("CREATE TABLE unbounded_issue23(id INT PRIMARY KEY, amount pg_catalog.numeric, label pg_catalog.varchar, fixed pg_catalog.bpchar)");
+    let script = api.connector_diff(DiffTarget::Empty, DiffTarget::Database, None);
+    assert!(script.contains("pg_catalog.numeric"), "{script}");
+    api.raw_cmd("INSERT INTO unbounded_issue23 VALUES(1, 123456789012345678901234567890.123456789, 'a long unbounded value', 'fixed value')");
+    let before = api
+        .query_raw(
+            "SELECT amount::text AS n,label,fixed::text AS f FROM unbounded_issue23",
+            &[],
+        )
+        .into_single()
+        .unwrap();
+    let expected = [
+        before["n"].as_str().unwrap().to_owned(),
+        before["label"].as_str().unwrap().to_owned(),
+        before["f"].as_str().unwrap().to_owned(),
+    ];
+    api.raw_cmd("DROP TABLE unbounded_issue23");
+    api.raw_cmd(&script);
+    api.raw_cmd("INSERT INTO unbounded_issue23 VALUES(1, 123456789012345678901234567890.123456789, 'a long unbounded value', 'fixed value')");
+    let row = api
+        .query_raw(
+            "SELECT amount::text AS n,label,fixed::text AS f FROM unbounded_issue23",
+            &[],
+        )
+        .into_single()
+        .unwrap();
+    for (index, name) in ["n", "label", "f"].iter().enumerate() {
+        assert_eq!(row[*name].as_str(), Some(expected[index].as_str()));
+    }
+}
+
+#[test_connector(tags(KingbaseMysql))]
+fn issue_43_integer_expression_defaults_keep_their_value_after_replay(mut api: TestApi) {
+    api.raw_cmd("CREATE TABLE issue43(id INT PRIMARY KEY, value INT DEFAULT (1::integer + 2), large BIGINT DEFAULT (1::int8 + 2))");
+    let script = api.connector_diff(DiffTarget::Empty, DiffTarget::Database, None);
+    for replay in [false, true] {
+        if replay {
+            api.raw_cmd("DROP TABLE issue43");
+            api.raw_cmd(&script);
+        }
+        api.raw_cmd("INSERT INTO issue43(id) VALUES(1)");
+        api.query_raw("SELECT value,large FROM issue43", &[])
+            .assert_single_row(|row| row.assert_int_value("value", 3).assert_int_value("large", 3));
+    }
 }

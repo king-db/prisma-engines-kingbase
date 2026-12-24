@@ -40,8 +40,8 @@ pub enum ColumnGeneration {
     Identity,
     /// A referenced sequence owned by this column. Other references prevent cleanup.
     OwnedSequence {
-        /// The sequence's physical namespace.
-        namespace: String,
+        /// The sequence's namespace, unspecified for single-schema datamodels.
+        namespace: Option<String>,
         /// The sequence's physical name.
         name: String,
         /// Another object still references this sequence.
@@ -356,7 +356,7 @@ async fn describe_schema(conn: &dyn Queryable, schemas: &[&str]) -> DescriberRes
                     ext.column_generations.insert(
                         id,
                         ColumnGeneration::OwnedSequence {
-                            namespace: row.get_expect_string("owned_sequence_namespace"),
+                            namespace: Some(row.get_expect_string("owned_sequence_namespace")),
                             name: row.get_expect_string("owned_sequence_name"),
                             shared: row.get_expect_bool("sequence_shared"),
                         },
@@ -425,6 +425,7 @@ async fn describe_schema(conn: &dyn Queryable, schemas: &[&str]) -> DescriberRes
             schema.check_constraints.push((table, row.get_expect_string("name")));
         }
     }
+    schema.check_constraints.sort_by_key(|(id, _)| *id);
     let mut fks = HashMap::new();
     for row in query(conn, FOREIGN_KEYS, schemas).await? {
         let Some(&table) = tables.get(&row.get_expect_i64("object_id")) else {

@@ -6,6 +6,20 @@ use sql_schema_describer::SqlSchemaDescriberBackend;
 use sql_schema_describer::{ColumnTypeFamily, ForeignKeyAction, SQLSortOrder};
 
 #[test_connector(tags(KingbaseOracle))]
+fn oracle_check_constraints_follow_table_ids_not_creation_order(api: TestApi) {
+    api.raw_cmd(
+        "CREATE TABLE z_table (id INT PRIMARY KEY, value INT CHECK (value > 0));
+         CREATE TABLE a_table (id INT PRIMARY KEY, value INT CHECK (value > 0));",
+    );
+    let schema = api.describe();
+    for name in ["a_table", "z_table"] {
+        let table = schema.table_walker(name).unwrap();
+        assert!(table.has_check_constraints(), "CHECK constraint missing on {name}");
+        assert_eq!(table.check_constraints().count(), 1);
+    }
+}
+
+#[test_connector(tags(KingbaseOracle))]
 fn oracle_schema_case_aliases_describe_physical_names(api: TestApi) {
     api.raw_cmd(
         r#"

@@ -11,7 +11,7 @@ use crate::{
         Connector, ConnectorCapabilities, ConnectorCapability, ConstraintScope, Flavour, NativeTypeConstructor,
         NativeTypeInstance, RelationMode, StringFilter,
     },
-    diagnostics::{Diagnostics, Span},
+    diagnostics::{DatamodelError, Diagnostics, Span},
     parser_database::{walkers, ReferentialAction, ScalarType},
 };
 
@@ -147,7 +147,7 @@ impl Connector for KingbaseOracleDatamodelConnector {
     fn validate_native_type_arguments(
         &self,
         native_type_instance: &NativeTypeInstance,
-        _scalar_type: &ScalarType,
+        scalar_type: &ScalarType,
         span: Span,
         errors: &mut Diagnostics,
     ) {
@@ -155,6 +155,13 @@ impl Connector for KingbaseOracleDatamodelConnector {
         let error = self.native_instance_error(native_type_instance);
 
         match native_type {
+            Number(PrecisionAndScale(_, scale))
+                if *scale > 0 && matches!(scalar_type, ScalarType::Int | ScalarType::BigInt) =>
+            {
+                errors.push_error(DatamodelError::new_validation_error(
+                    "Number with a positive scale cannot be used with Int or BigInt. Use Decimal for fractional values.", span,
+                ));
+            }
             Number(Precision(0) | PrecisionAndScale(0, _)) => {
                 errors.push_error(error.new_argument_m_out_of_range_error("Precision must be between 1 and 38.", span))
             }

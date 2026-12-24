@@ -162,123 +162,6 @@ impl<'a> KingbaseOracle<'a> {
             self.visit_expression(expression)
         }
     }
-
-    fn upsert_source_query(columns: &[Column<'a>], values: Expression<'a>) -> crate::Result<Query<'a>> {
-        let select_from_row = |row: Row<'a>| {
-            columns
-                .iter()
-                .zip(row.values)
-                .fold(Select::default(), |query, (column, value)| {
-                    query.value(value.alias(column.name.clone()))
-                })
-        };
-
-        match values.kind {
-            ExpressionKind::Row(row) => Ok(select_from_row(row).into()),
-            ExpressionKind::Values(values) => {
-                let mut rows = values.rows.into_iter();
-                let Some(first_row) = rows.next() else {
-                    let kind = ErrorKind::conversion("An upsert needs at least one insert row.");
-                    return Err(Error::builder(kind).build());
-                };
-
-                let union = rows.fold(Union::new(select_from_row(first_row)), |union, row| {
-                    union.all(select_from_row(row))
-                });
-                Ok(union.into())
-            }
-            ExpressionKind::Selection(selection) => Ok(selection.into()),
-            _ => {
-                let kind = ErrorKind::conversion("Unsupported insert value expression for an Oracle upsert.");
-                Err(Error::builder(kind).build())
-            }
-        }
-    }
-
-    fn visit_upsert_update(
-        &mut self,
-        table: Table<'a>,
-        columns: Vec<Column<'a>>,
-        values: Expression<'a>,
-        update: Update<'a>,
-        constraints: Vec<Column<'a>>,
-        returning: Option<Vec<Column<'a>>>,
-    ) -> visitor::Result {
-        if returning.is_some() || update.returning.is_some() {
-            return Err(Self::unsupported("MERGE upsert with RETURNING"));
-        }
-
-        if constraints.is_empty() {
-            let kind = ErrorKind::conversion("An Oracle upsert needs at least one conflict constraint.");
-            return Err(Error::builder(kind).build());
-        }
-
-        if update
-            .columns
-            .iter()
-            .any(|column| constraints.iter().any(|constraint| constraint.name == column.name))
-        {
-            return Err(Self::unsupported("MERGE upsert updating a conflict constraint"));
-        }
-
-        let source_query = Self::upsert_source_query(&columns, values)?;
-        let source_columns: Vec<_> = columns.into_iter().map(Column::into_bare).collect();
-        let mut on_conditions = ConditionTree::NoCondition;
-
-        for constraint in constraints {
-            let target = constraint.into_bare().table(table.clone());
-            let source = target.clone().table("source");
-            let condition: ConditionTree<'a> = source.equals(target).into();
-            on_conditions = match on_conditions {
-                ConditionTree::NoCondition => condition,
-                conditions => conditions.and(condition),
-            };
-        }
-
-        self.write("MERGE INTO ")?;
-        self.visit_table(table, true)?;
-        self.write(" USING ")?;
-        self.surround_with("(", ")", |visitor| visitor.visit_query(source_query))?;
-        self.write(" source ")?;
-        self.visit_row(Row::from(source_columns.clone()))?;
-        self.write(" ON (")?;
-        self.visit_conditions(on_conditions)?;
-        self.write(") WHEN MATCHED THEN UPDATE SET ")?;
-
-        let pairs = update.columns.into_iter().zip(update.values);
-        let pair_count = pairs.len();
-        for (index, (column, value)) in pairs.enumerate() {
-            self.visit_column(column.into_bare())?;
-            self.write(" = ")?;
-            self.visit_expression(value)?;
-
-            if index < pair_count - 1 {
-                self.write(", ")?;
-            }
-        }
-
-        if let Some(conditions) = update.conditions {
-            self.write(" WHERE ")?;
-            self.visit_conditions(conditions)?;
-        }
-
-        self.write(" WHEN NOT MATCHED THEN INSERT")?;
-        self.visit_insert_columns(source_columns.clone())?;
-        self.write(" VALUES ")?;
-        self.visit_row(Row::from(
-            source_columns
-                .into_iter()
-                .map(|column| column.table("source"))
-                .collect::<Vec<_>>(),
-        ))?;
-
-        if let Some(comment) = update.comment {
-            self.write(" ")?;
-            self.visit_comment(comment)?;
-        }
-
-        Ok(())
-    }
 }
 
 impl<'a> Visitor<'a> for KingbaseOracle<'a> {
@@ -411,26 +294,7 @@ impl<'a> Visitor<'a> for KingbaseOracle<'a> {
         self.visit_json_aware_comparison(left, " != ", right)
     }
 
-    fn visit_insert(&mut self, mut insert: Insert<'a>) -> visitor::Result {
-        match insert.on_conflict.take() {
-            Some(OnConflict::DoNothing) => return self.visit_merge(Merge::try_from(insert)?),
-            Some(OnConflict::Update(update, constraints)) => {
-                let table = insert.table.ok_or_else(|| {
-                    Error::builder(ErrorKind::conversion("An upsert needs an insert target table.")).build()
-                })?;
-
-                return self.visit_upsert_update(
-                    table,
-                    insert.columns,
-                    insert.values,
-                    update,
-                    constraints,
-                    insert.returning,
-                );
-            }
-            None => (),
-        }
-
+    fn visit_insert(&mut self, insert: Insert<'a>) -> visitor::Result {
         self.write("INSERT ")?;
 
         if let Some(table) = insert.table {
@@ -439,6 +303,28 @@ impl<'a> Visitor<'a> for KingbaseOracle<'a> {
         }
 
         self.visit_insert_values(insert.columns, insert.values)?;
+
+        match insert.on_conflict {
+            Some(OnConflict::DoNothing) => self.write(" ON CONFLICT DO NOTHING")?,
+            Some(OnConflict::Update(update, constraints)) => {
+                if constraints.is_empty() {
+                    return Err(Error::builder(ErrorKind::conversion(
+                        "An Oracle upsert needs at least one conflict constraint.",
+                    ))
+                    .build());
+                }
+                self.write(" ON CONFLICT")?;
+                self.columns_to_bracket_list(constraints)?;
+                if update.columns.is_empty() {
+                    self.write(" DO NOTHING")?;
+                } else {
+                    self.write(" DO ")?;
+                    self.visit_upsert(update)?;
+                }
+            }
+            None => (),
+        }
+
         self.visit_returning(insert.returning)?;
 
         if let Some(comment) = insert.comment {
@@ -932,17 +818,17 @@ mod tests {
     }
 
     #[test]
-    fn renders_oracle_merge_upserts() {
-        let id = Column::from("id").table("users");
-        let table = Table::from("users").add_unique_index(id.clone());
-        let insert: Insert<'_> = Insert::single_into(table).value(id, 1).value("name", "created").into();
+    fn issue_46_renders_oracle_native_upserts() {
+        let insert: Insert<'_> = Insert::single_into("users")
+            .value("id", 1)
+            .value("name", "created")
+            .into();
         let (sql, params) = KingbaseOracle::build(insert.on_conflict(OnConflict::DoNothing)).unwrap();
-
         assert_eq!(
-            "MERGE INTO \"users\" USING (SELECT $1 AS \"id\", $2 AS \"name\") \"dual\" (\"id\",\"name\") ON (\"dual\".\"id\" = \"users\".\"id\") WHEN NOT MATCHED THEN INSERT  (\"id\",\"name\") VALUES (\"dual\".\"id\",\"dual\".\"name\")",
-            sql
+            sql,
+            r#"INSERT INTO "users" ("id","name") VALUES ($1,$2) ON CONFLICT DO NOTHING"#
         );
-        assert_eq!(vec![Value::int32(1), Value::text("created")], params);
+        assert_eq!(params, vec![Value::int32(1), Value::text("created")]);
 
         let update = Update::table("users")
             .set("name", "updated")
@@ -951,32 +837,45 @@ mod tests {
             .value("id", 1)
             .value("name", "created")
             .into();
-        let (sql, params) =
-            KingbaseOracle::build(insert.on_conflict(OnConflict::Update(update, vec!["id".into()]))).unwrap();
-
+        let (sql, params) = KingbaseOracle::build(
+            insert
+                .on_conflict(OnConflict::Update(update, vec!["id".into()]))
+                .returning(["id", "name"]),
+        )
+        .unwrap();
         assert_eq!(
-            "MERGE INTO \"users\" USING (SELECT $1 AS \"id\", $2 AS \"name\") source (\"id\",\"name\") ON (\"source\".\"id\" = \"users\".\"id\") WHEN MATCHED THEN UPDATE SET \"name\" = $3 WHERE \"users\".\"id\" = $4 WHEN NOT MATCHED THEN INSERT (\"id\",\"name\") VALUES (\"source\".\"id\",\"source\".\"name\")",
-            sql
+            sql,
+            r#"INSERT INTO "users" ("id","name") VALUES ($1,$2) ON CONFLICT ("id") DO UPDATE SET "name" = $3 WHERE "users"."id" = $4 RETURNING "id", "name""#
         );
         assert_eq!(
+            params,
             vec![
                 Value::int32(1),
                 Value::text("created"),
                 Value::text("updated"),
                 Value::int32(1)
-            ],
-            params
+            ]
         );
     }
 
     #[test]
-    fn rejects_oracle_merge_upserts_that_change_conflict_constraints() {
-        let update = Update::table("users").set("id", 2);
-        let insert: Insert<'_> = Insert::single_into("users").value("id", 1).into();
-        let error =
-            KingbaseOracle::build(insert.on_conflict(OnConflict::Update(update, vec!["id".into()]))).unwrap_err();
-
-        assert!(error.to_string().contains("updating a conflict constraint"));
+    fn issue_32_empty_native_upserts_do_nothing_and_support_returning() {
+        for table in ["users", "source", "_prisma_source"] {
+            let insert: Insert<'_> = Insert::single_into(table).value("id", 1).value("name", "kept").into();
+            let (sql, params) = KingbaseOracle::build(
+                insert
+                    .on_conflict(OnConflict::Update(Update::table(table), vec!["id".into()]))
+                    .returning(["id"]),
+            )
+            .unwrap();
+            assert_eq!(
+                sql,
+                format!(
+                    r#"INSERT INTO "{table}" ("id","name") VALUES ($1,$2) ON CONFLICT ("id") DO NOTHING RETURNING "id""#
+                )
+            );
+            assert_eq!(params, vec![Value::int32(1), Value::text("kept")]);
+        }
     }
 
     #[test]

@@ -239,8 +239,31 @@ fn fulltext_conversion_error(message: impl Into<String>) -> Error {
 }
 
 fn fulltext_document(columns: &str) -> String {
-    columns
-        .split(',')
+    // Commas inside quoted identifiers or nested expressions are not column
+    // separators. Use the same SQL scanner as MATCH/AGAINST rewriting.
+    let mut parts = Vec::new();
+    let mut start = 0;
+    let mut index = 0;
+    let mut depth = 0;
+    while index < columns.len() {
+        if let Some(end) = non_code_end(columns, index) {
+            index = end;
+            continue;
+        }
+        match columns.as_bytes()[index] {
+            b'(' => depth += 1,
+            b')' => depth -= 1,
+            b',' if depth == 0 => {
+                parts.push(&columns[start..index]);
+                start = index + 1;
+            }
+            _ => (),
+        }
+        index += 1;
+    }
+    parts.push(&columns[start..]);
+    parts
+        .into_iter()
         .map(|column| format!("COALESCE({}, '')", column.trim()))
         .reduce(|document, column| format!("textcat({document}, textcat(' ', {column}))"))
         .expect("a MySQL MATCH expression must contain at least one column")
@@ -356,7 +379,7 @@ fn non_code_end(sql: &str, start: usize) -> Option<usize> {
     if matches!(first, b'\'' | b'"' | b'`') {
         let mut index = start + 1;
         while index < bytes.len() {
-            if bytes[index] == b'\\' {
+            if first != b'`' && bytes[index] == b'\\' {
                 index = (index + 2).min(bytes.len());
             } else if bytes[index] == first {
                 if bytes.get(index + 1) == Some(&first) {
@@ -457,9 +480,41 @@ fn matching_parenthesis(sql: &str, open_paren: usize) -> Option<usize> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn issue_45_fulltext_columns_preserve_quoted_commas_and_nested_expressions() {
+        for (input, expected) in [
+            ("`title,main`", "COALESCE(`title,main`, '')"),
+            (
+                "`a,b`, `c``d,e`",
+                "textcat(COALESCE(`a,b`, ''), textcat(' ', COALESCE(`c``d,e`, '')))",
+            ),
+            (
+                "COALESCE(`a,b`, ''), `c`",
+                "textcat(COALESCE(COALESCE(`a,b`, ''), ''), textcat(' ', COALESCE(`c`, '')))",
+            ),
+        ] {
+            assert_eq!(super::fulltext_document(input), expected);
+        }
+    }
+
     use super::*;
     use crate::ast::Order;
     use crate::{ast::*, visitor::Visitor};
+
+    #[test]
+    fn backslash_in_backtick_identifier_does_not_hide_parameters() {
+        let sql = r"SELECT `path\` FROM `t` WHERE `id` = ?";
+        assert_eq!(non_code_end(sql, 7), Some(14));
+        assert_eq!(parameter_positions(sql), vec![sql.rfind('?').unwrap()]);
+
+        let sql = r"SELECT `path\`, COALESCE(`n`, ?) FROM `t` WHERE `id` = ?";
+        assert_eq!(
+            rewrite_integer_coalesce_parameters(sql.into(), &[Value::int64(0), Value::int32(1)]),
+            sql.replace("COALESCE(`n`, ?)", "COALESCE(`n`, CAST(? AS BIGINT))")
+        );
+        assert_eq!(parameter_positions(r"SELECT `a``?\`, ?"), vec![16]);
+    }
+
     #[test]
     fn coalesce_integer_parameters_use_explicit_types_and_keep_bind_order() {
         let nested = coalesce::<Expression, _>(vec![Column::from("count").into(), Value::int32(0).into()]);

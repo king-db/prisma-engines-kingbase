@@ -276,21 +276,25 @@ fn oracle_type_change(previous: KingbaseOracleType, next: KingbaseOracleType) ->
             })
         }
         (
-            KingbaseOracleType::Char(previous) | KingbaseOracleType::VarChar2(previous),
-            KingbaseOracleType::Char(next) | KingbaseOracleType::VarChar2(next),
-        ) => Some(if length_can_represent(next, previous) {
-            SafeCast
-        } else {
-            RiskyCast
-        }),
+            previous @ (KingbaseOracleType::Char(_) | KingbaseOracleType::VarChar2(_)),
+            next @ (KingbaseOracleType::Char(_) | KingbaseOracleType::VarChar2(_)),
+        ) => Some(
+            if length_can_represent(character_length(next), character_length(previous)) {
+                SafeCast
+            } else {
+                RiskyCast
+            },
+        ),
         (
-            KingbaseOracleType::NChar(previous) | KingbaseOracleType::NVarChar2(previous),
-            KingbaseOracleType::NChar(next) | KingbaseOracleType::NVarChar2(next),
-        ) => Some(if length_can_represent(next, previous) {
-            SafeCast
-        } else {
-            RiskyCast
-        }),
+            previous @ (KingbaseOracleType::NChar(_) | KingbaseOracleType::NVarChar2(_)),
+            next @ (KingbaseOracleType::NChar(_) | KingbaseOracleType::NVarChar2(_)),
+        ) => Some(
+            if length_can_represent(character_length(next), character_length(previous)) {
+                SafeCast
+            } else {
+                RiskyCast
+            },
+        ),
         (KingbaseOracleType::CharByte(previous), KingbaseOracleType::CharByte(next))
         | (KingbaseOracleType::VarChar2Byte(previous), KingbaseOracleType::VarChar2Byte(next)) => {
             Some(if next >= previous { SafeCast } else { RiskyCast })
@@ -388,6 +392,14 @@ fn number_can_represent(target: KingbaseOracleNumberArguments, source: KingbaseO
     }
 }
 
+fn character_length(native: KingbaseOracleType) -> Option<u32> {
+    match native {
+        KingbaseOracleType::Char(length) | KingbaseOracleType::NChar(length) => Some(length.unwrap_or(1)),
+        KingbaseOracleType::VarChar2(length) | KingbaseOracleType::NVarChar2(length) => length,
+        _ => unreachable!("character length requires a character type"),
+    }
+}
+
 fn length_can_represent(next: Option<u32>, previous: Option<u32>) -> bool {
     match (previous, next) {
         (_, None) => true,
@@ -420,6 +432,23 @@ fn is_character_or_lob(native_type: KingbaseOracleType) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn issue_42_omitted_fixed_character_lengths_are_one_for_cast_safety() {
+        use KingbaseOracleType::*;
+        for (short, long) in [(Char(None), Char(Some(20))), (NChar(None), NChar(Some(20)))] {
+            assert_eq!(oracle_type_change(long, short), Some(ColumnTypeChange::RiskyCast));
+            assert_eq!(oracle_type_change(short, long), Some(ColumnTypeChange::SafeCast));
+        }
+        for (fixed, varying) in [(Char(None), VarChar2(Some(20))), (NChar(None), NVarChar2(Some(20)))] {
+            assert_eq!(oracle_type_change(fixed, varying), Some(ColumnTypeChange::SafeCast));
+            assert_eq!(oracle_type_change(varying, fixed), Some(ColumnTypeChange::RiskyCast));
+        }
+        assert_eq!(
+            oracle_type_change(VarChar2(Some(20)), VarChar2(None)),
+            Some(ColumnTypeChange::SafeCast)
+        );
+    }
+
     #[test]
     fn unsupported_numeric_defaults_require_known_physical_number_metadata() {
         use psl::datamodel_connector::NativeTypeInstance;

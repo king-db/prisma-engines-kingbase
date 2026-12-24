@@ -90,7 +90,10 @@ pub(crate) fn render_script(
 
             for statement in statements {
                 script.push_str(&statement);
-                script.push_str(";\n");
+                if !statement.trim_end().ends_with(';') {
+                    script.push(';');
+                }
+                script.push('\n');
             }
         }
     }

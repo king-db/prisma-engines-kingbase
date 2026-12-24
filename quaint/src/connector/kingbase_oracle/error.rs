@@ -81,6 +81,7 @@ impl From<KingbaseOracleError> for Error {
                 let constraint = value
                     .column
                     .map(|column| DatabaseConstraint::fields(Some(column)))
+                    .or_else(|| value.constraint.map(DatabaseConstraint::Index))
                     .or_else(|| extract_fk_constraint_name(&value.message).map(DatabaseConstraint::Index))
                     .unwrap_or(DatabaseConstraint::CannotParse);
                 with_original(
@@ -152,6 +153,47 @@ fn with_original(kind: ErrorKind, code: String, message: String) -> Error {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn issue_18_foreign_key_errors_use_structured_constraint_metadata() {
+        for (column, name, message, expected) in [
+            (
+                None,
+                Some("fk_order_user"),
+                "插入或更新违反外键约束",
+                DatabaseConstraint::Index("fk_order_user".into()),
+            ),
+            (
+                Some("user_id"),
+                Some("fk_order_user"),
+                "外键约束错误",
+                DatabaseConstraint::fields(Some("user_id")),
+            ),
+            (
+                None,
+                None,
+                "violates foreign key constraint \"fallback_fk\"",
+                DatabaseConstraint::Index("fallback_fk".into()),
+            ),
+            (None, None, "未提供约束名称", DatabaseConstraint::CannotParse),
+        ] {
+            let error: Error = KingbaseOracleError {
+                code: "23503".into(),
+                message: message.into(),
+                severity: "ERROR".into(),
+                detail: None,
+                column: column.map(str::to_owned),
+                constraint: name.map(str::to_owned),
+                hint: None,
+            }
+            .into();
+            assert!(
+                matches!(error.kind(), ErrorKind::ForeignKeyConstraintViolation { constraint } if constraint == &expected),
+                "{error:?}"
+            );
+            assert_eq!(error.original_code(), Some("23503"));
+        }
+    }
     use super::*;
 
     #[test]

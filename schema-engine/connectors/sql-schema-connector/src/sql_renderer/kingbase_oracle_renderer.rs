@@ -188,7 +188,7 @@ impl SqlRenderer for KingbaseOracleFlavour {
     }
 
     fn render_create_table(&self, table: TableWalker<'_>) -> String {
-        render_create_table_with_sequences(table, quoted_table(table), table.name())
+        render_create_table_with_sequences(table, quoted_table(table), table.name(), None)
     }
 
     fn render_create_table_as(&self, table: TableWalker<'_>, table_name: QuotedWithPrefix<&str>) -> String {
@@ -202,7 +202,7 @@ impl SqlRenderer for KingbaseOracleFlavour {
             | Quoted::OracleString(name) => Quoted::OracleIdentifier(name),
         };
         let table_name = QuotedWithPrefix(table_name.0.map(escape), escape(table_name.1));
-        render_create_table_with_sequences(table, table_name, table.name())
+        render_create_table_with_sequences(table, table_name, table.name(), None)
     }
 
     fn render_drop_and_recreate_index(&self, indexes: MigrationPair<IndexWalker<'_>>) -> Vec<String> {
@@ -248,10 +248,17 @@ impl SqlRenderer for KingbaseOracleFlavour {
             let tables = schemas.walk(redefine_table.table_ids);
             let temporary_name = format!("_prisma_new_{}", tables.next.name());
             let temporary_table = quoted_name(tables.next.namespace(), temporary_name.as_str());
+            let temporary_primary_key = tables.next.primary_key().map(|_| {
+                psl::datamodel_connector::constraint_names::ConstraintNames::primary_key_name(
+                    &temporary_name,
+                    psl::builtin_connectors::KINGBASE_ORACLE,
+                )
+            });
             statements.push(render_create_table_with_sequences(
                 tables.next,
                 temporary_table,
                 &temporary_name,
+                temporary_primary_key.as_deref(),
             ));
 
             let columns = redefine_table
@@ -268,6 +275,15 @@ impl SqlRenderer for KingbaseOracleFlavour {
 
             statements.push(format!("DROP TABLE {} CASCADE", quoted_table(tables.previous)));
             statements.push(self.render_rename_table(tables.next.namespace(), &temporary_name, tables.next.name()));
+
+            if let (Some(temporary_key), Some(primary_key)) = (temporary_primary_key, tables.next.primary_key()) {
+                statements.push(format!(
+                    "ALTER TABLE {} RENAME CONSTRAINT {} TO {}",
+                    quoted_table(tables.next),
+                    self.quote(&temporary_key),
+                    self.quote(primary_key.name()),
+                ));
+            }
 
             for index in tables.next.indexes().filter(|index| !index.is_primary_key()) {
                 statements.push(self.render_create_index(index));
@@ -347,9 +363,44 @@ fn render_oracle_alter_enum(alter: &AlterEnum, schemas: MigrationPair<&SqlSchema
             .map(|value| format!("ALTER TYPE {old_name} ADD VALUE {}", Quoted::OracleString(value)))
             .collect();
     }
-    let suffix = uuid::Uuid::new_v4().simple().to_string();
-    let new_local = format!("_prisma_enum_new_{suffix}");
-    let old_local = format!("_prisma_enum_old_{suffix}");
+    // A fixed hash makes repeated diffs identical. Probe the known type names
+    // as well: a deterministic name must not collide with a user enum or UDT.
+    let hash = std::iter::once(enums.previous.namespace().unwrap_or_default())
+        .chain(std::iter::once(enums.previous.name()))
+        .chain(enums.previous.values())
+        .chain(std::iter::once("->"))
+        .chain(enums.next.values())
+        .flat_map(|part| part.bytes().chain([0xff]))
+        .fold(0xcbf29ce484222325_u64, |hash, byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3)
+        });
+    let mut collision = 0_u32;
+    let (new_local, old_local) = loop {
+        let suffix = if collision == 0 {
+            format!("{hash:016x}")
+        } else {
+            format!("{hash:016x}_{collision}")
+        };
+        let new_local = format!("_prisma_enum_new_{suffix}");
+        let old_local = format!("_prisma_enum_old_{suffix}");
+        let occupied = [schemas.previous, schemas.next].into_iter().any(|schema| {
+            schema
+                .enum_walkers()
+                .any(|enm| enm.name() == new_local || enm.name() == old_local)
+                || schema
+                    .table_walkers()
+                    .any(|table| table.name() == new_local || table.name() == old_local)
+                || schema
+                    .view_walkers()
+                    .any(|view| view.name() == new_local || view.name() == old_local)
+                || schema.get_user_defined_type(&new_local).is_some()
+                || schema.get_user_defined_type(&old_local).is_some()
+        });
+        if !occupied {
+            break (new_local, old_local);
+        }
+        collision += 1;
+    };
     let new_name = quoted_name(enums.next.namespace(), new_local.as_str()).to_string();
     let retired_name = quoted_name(enums.previous.namespace(), old_local.as_str()).to_string();
     let mut sql = vec![
@@ -551,7 +602,7 @@ fn render_alter_column(
                 shared,
             }) = generation
             {
-                let sequence = quoted_name(Some(namespace), name);
+                let sequence = quoted_name(namespace.as_deref(), name);
                 statements.push(if *shared {
                     format!("ALTER SEQUENCE {sequence} OWNED BY NONE")
                 } else {
@@ -568,6 +619,7 @@ fn render_create_table_with_sequences(
     table: TableWalker<'_>,
     table_name: QuotedWithPrefix<&str>,
     sequence_table_name: &str,
+    primary_key_name: Option<&str>,
 ) -> String {
     let create_table = ddl::CreateTable {
         table_name: &table_name,
@@ -576,7 +628,7 @@ fn render_create_table_with_sequences(
             .map(|column| render_column(column, sequence_table_name))
             .collect(),
         primary_key: table.primary_key().map(|primary_key| ddl::PrimaryKey {
-            constraint_name: primary_key.name().into(),
+            constraint_name: primary_key_name.unwrap_or_else(|| primary_key.name()).into(),
             columns: primary_key.columns().map(|column| column.name().into()).collect(),
         }),
     }
@@ -764,10 +816,18 @@ fn owning_constraint_name(index: IndexWalker<'_>) -> &str {
 
 pub(crate) fn sequence_name(table_name: &str, column_name: &str) -> String {
     let name = format!("{table_name}_{column_name}_seq");
-    if name.len() <= 63 && name == name.to_lowercase() {
+    let ambiguous_boundary = table_name.contains('_') || column_name.contains('_');
+    if !ambiguous_boundary && name.len() <= 63 && name == name.to_lowercase() {
         return name;
     }
-    let hash = name.bytes().fold(0xcbf29ce484222325_u64, |state, byte| {
+    let input = if ambiguous_boundary {
+        // The separator is not legal inside an identifier, so sale_item.id
+        // cannot hash to the same input as sale.item_id.
+        format!("{table_name}\0{column_name}")
+    } else {
+        name.clone()
+    };
+    let hash = input.bytes().fold(0xcbf29ce484222325_u64, |state, byte| {
         (state ^ u64::from(byte)).wrapping_mul(0x100000001b3)
     });
     let mut prefix = name.to_lowercase();
@@ -800,7 +860,143 @@ fn render_own_sequence(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn issue_45_sequence_names_have_unambiguous_boundaries() {
+        assert_ne!(sequence_name("sale_item", "id"), sequence_name("sale", "item_id"));
+        for (table, column) in [("sale_item", "id"), ("sale", "item_id"), ("用户", "编号")] {
+            let name = sequence_name(table, column);
+            assert!(name.len() <= 63);
+            assert_eq!(name, sequence_name(table, column));
+        }
+        assert_eq!(sequence_name("sale", "id"), "sale_id_seq");
+    }
+
+    #[test]
+    fn issue_38_enum_replacement_names_are_stable_and_avoid_existing_types() {
+        let mut previous = SqlSchema::default();
+        let ns = previous.push_namespace("public".into());
+        let id = previous.push_enum(ns, "State".into(), None);
+        previous.push_enum_variant(id, "A".into());
+        previous.push_enum_variant(id, "B".into());
+        let mut next = SqlSchema::default();
+        let next_ns = next.push_namespace("public".into());
+        let next_id = next.push_enum(next_ns, "State".into(), None);
+        next.push_enum_variant(next_id, "A".into());
+        let alter = AlterEnum {
+            id: MigrationPair::new(id, next_id),
+            created_variants: vec![],
+            dropped_variants: vec!["B".into()],
+            previous_usages_as_default: vec![],
+        };
+        let render = |previous: &SqlSchema, next: &SqlSchema| {
+            KingbaseOracleFlavour::default().render_alter_enum(&alter, MigrationPair::new(previous, next))
+        };
+        let first = render(&previous, &next);
+        assert_eq!(first, render(&previous, &next));
+        let name = first[1]
+            .split('"')
+            .find(|part| part.starts_with("_prisma_enum_new_"))
+            .unwrap();
+        assert!(name.starts_with("_prisma_enum_new_"), "{name}");
+        previous.push_enum(ns, name.into(), None);
+        let second = render(&previous, &next);
+        assert_ne!(first[1], second[1]);
+        assert_eq!(second, render(&previous, &next));
+        assert!(second[1].contains(&format!("{name}_1")), "{second:?}");
+        let row_type = second[1]
+            .split('"')
+            .find(|part| part.starts_with("_prisma_enum_new_"))
+            .unwrap();
+        next.push_table(row_type.into(), next_ns, None);
+        let third = render(&previous, &next);
+        assert_ne!(second[1], third[1]);
+        assert_eq!(third, render(&previous, &next));
+    }
+
     use super::*;
+
+    fn issue_sequence_schema(auto: bool, explicit_namespace: bool) -> schema_connector::DatabaseSchema {
+        let defaults = if auto { "@default(autoincrement())" } else { "" };
+        let namespace = if explicit_namespace { "@@schema(\"app\")" } else { "" };
+        let datasource = if explicit_namespace { "schemas = [\"app\"]" } else { "" };
+        let generator = if explicit_namespace {
+            "generator client {\n provider = \"prisma-client-js\"\n previewFeatures = [\"multiSchema\"]\n}"
+        } else {
+            ""
+        };
+        let source = format!("datasource db {{\n provider = \"kingbase-oracle\"\n {datasource}\n}}\n{generator}\nmodel item {{\n id Int @id {defaults}\n {namespace}\n}}");
+        crate::test_support::TestConnector::kingbase_oracle()
+            .schema_from_datamodel(vec![("schema.prisma".into(), source.into())], None)
+            .unwrap()
+    }
+
+    #[test]
+    fn issue_12_single_schema_sequence_cleanup_keeps_namespace_unspecified() {
+        use schema_connector::SchemaConnector;
+        let connector = crate::test_support::TestConnector::kingbase_oracle();
+        for explicit in [false, true] {
+            let migration = connector.diff(
+                issue_sequence_schema(true, explicit),
+                issue_sequence_schema(false, explicit),
+            );
+            let script = connector.render_script(&migration, &Default::default()).unwrap();
+            let expected = if explicit {
+                "DROP SEQUENCE \"app\".\"item_id_seq\""
+            } else {
+                "DROP SEQUENCE \"item_id_seq\""
+            };
+            assert!(script.contains(expected), "{script}");
+            assert!(!script.contains("\"public\".\"item_id_seq\""), "{script}");
+        }
+    }
+
+    #[test]
+    fn issue_13_autoincrement_script_does_not_duplicate_the_block_terminator() {
+        use schema_connector::SchemaConnector;
+        let connector = crate::test_support::TestConnector::kingbase_oracle();
+        let migration = connector.diff(issue_sequence_schema(false, false), issue_sequence_schema(true, false));
+        let script = connector.render_script(&migration, &Default::default()).unwrap();
+        assert!(script.contains("END;"), "{script}");
+        assert!(!script.contains("END;;"), "{script}");
+    }
+
+    #[test]
+    fn issue_13_redefined_table_uses_a_temporary_primary_key_name() {
+        let previous = *crate::SqlDatabaseSchema::from_erased(issue_sequence_schema(false, false));
+        let next = *crate::SqlDatabaseSchema::from_erased(issue_sequence_schema(false, false));
+        let before = &previous.describer_schema;
+        let after = &next.describer_schema;
+        let tables = MigrationPair::new(
+            before.table_walker("item").unwrap(),
+            after.table_walker("item").unwrap(),
+        );
+        let pk_name = tables.next.primary_key().unwrap().name();
+        let redefine = RedefineTable {
+            added_columns: Vec::new(),
+            added_columns_with_virtual_defaults: Vec::new(),
+            dropped_columns: Vec::new(),
+            dropped_primary_key: false,
+            column_pairs: tables
+                .previous
+                .columns()
+                .zip(tables.next.columns())
+                .map(|(a, b)| (MigrationPair::new(a.id, b.id), Default::default(), None))
+                .collect(),
+            table_ids: tables.map(|table| table.id),
+        };
+        let statements =
+            KingbaseOracleFlavour::default().render_redefine_tables(&[redefine], MigrationPair::new(before, after));
+        assert!(
+            !statements[0].contains(&format!("CONSTRAINT \"{pk_name}\"")),
+            "{statements:?}"
+        );
+        assert!(
+            statements
+                .iter()
+                .any(|sql| sql.contains("RENAME CONSTRAINT") && sql.ends_with(&format!("TO \"{pk_name}\""))),
+            "{statements:?}"
+        );
+    }
 
     #[test]
     fn native_integer_widening_preserves_identity_and_number_mappings() {

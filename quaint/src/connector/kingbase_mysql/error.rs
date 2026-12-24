@@ -222,8 +222,10 @@ impl From<KingbaseError> for Error {
                 }
                 None => {
                     // `value.message` looks like `update on table "Child" violates foreign key constraint "Child_parent_id_fkey"`
-                    let constraint = extract_fk_constraint_name(value.message.as_str())
+                    let constraint = value
+                        .constraint
                         .map(DatabaseConstraint::Index)
+                        .or_else(|| extract_fk_constraint_name(value.message.as_str()).map(DatabaseConstraint::Index))
                         .unwrap_or(DatabaseConstraint::CannotParse);
 
                     let kind = ErrorKind::ForeignKeyConstraintViolation { constraint };
@@ -367,6 +369,47 @@ impl From<KingbaseError> for Error {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn issue_18_foreign_key_errors_use_structured_constraint_metadata() {
+        for (column, name, message, expected) in [
+            (
+                None,
+                Some("fk_order_user"),
+                "插入或更新违反外键约束",
+                DatabaseConstraint::Index("fk_order_user".into()),
+            ),
+            (
+                Some("user_id"),
+                Some("fk_order_user"),
+                "外键约束错误",
+                DatabaseConstraint::fields(Some("user_id")),
+            ),
+            (
+                None,
+                None,
+                "violates foreign key constraint \"fallback_fk\"",
+                DatabaseConstraint::Index("fallback_fk".into()),
+            ),
+            (None, None, "未提供约束名称", DatabaseConstraint::CannotParse),
+        ] {
+            let error: Error = KingbaseError {
+                code: "23503".into(),
+                message: message.into(),
+                severity: "ERROR".into(),
+                detail: None,
+                column: column.map(str::to_owned),
+                constraint: name.map(str::to_owned),
+                hint: None,
+            }
+            .into();
+            assert!(
+                matches!(error.kind(), ErrorKind::ForeignKeyConstraintViolation { constraint } if constraint == &expected),
+                "{error:?}"
+            );
+            assert_eq!(error.original_code(), Some("23503"));
+        }
+    }
     use super::*;
 
     #[test]

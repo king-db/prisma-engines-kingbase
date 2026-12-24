@@ -7,6 +7,7 @@
 mod column_type;
 mod conversion;
 mod error;
+mod transaction;
 
 use column_type::column_type_from_column;
 
@@ -32,7 +33,7 @@ use std::{
     fs,
     sync::{
         atomic::{AtomicBool, Ordering},
-        RwLock,
+        Arc, RwLock,
     },
     time::Duration,
 };
@@ -59,6 +60,7 @@ const INDEX_NAMES_SQL: &str = "SELECT n.nspname, c.relname, d.description \
 /// A native Kingbase connection using the Kingbase MySQL SQL visitor.
 pub struct KingbaseMysql {
     client: Client,
+    backslash_escapes: Arc<RwLock<bool>>,
     operation: Mutex<()>,
     handle: JoinHandle<()>,
     socket_timeout: Option<Duration>,
@@ -77,6 +79,7 @@ impl KingbaseMysqlUrl {
             return Err(Error::builder(ErrorKind::DatabaseUrlIsInvalid("missing Kingbase URL host".into())).build());
         }
         let mut config = Config::new();
+        let mut ports = Vec::new();
         let decode = |value: &str| {
             percent_decode(value.as_bytes())
                 .decode_utf8()
@@ -123,11 +126,15 @@ impl KingbaseMysqlUrl {
                     }
                 }
                 // Preserve the driver's ordering for comma-separated authority hosts.
-                config.port(if index + 1 == hosts.len() { self.port() } else { 5432 });
+                ports.push(if index + 1 == hosts.len() {
+                    self.port()
+                } else {
+                    super::DEFAULT_KINGBASE_MYSQL_PORT
+                });
             }
         }
         if let Some(database) = self.dbname() {
-            config.dbname(decode(database)?);
+            config.dbname(database);
         }
 
         let params = &self.query_params;
@@ -136,9 +143,6 @@ impl KingbaseMysqlUrl {
         }
         if let Some(password) = &params.password.0 {
             config.password(password);
-        }
-        if let Some(database) = &params.dbname {
-            config.dbname(database);
         }
         if let Some(options) = &params.options {
             config.options(options);
@@ -157,8 +161,21 @@ impl KingbaseMysqlUrl {
         for address in &params.hostaddrs {
             config.hostaddr(*address);
         }
-        for port in &params.ports {
-            config.port(*port);
+        let host_count = config.get_hosts().len().max(config.get_hostaddrs().len());
+        if params.ports.is_empty() {
+            ports.resize(host_count, self.port());
+        } else if params.ports.len() == 1 {
+            ports = vec![params.ports[0]; host_count];
+        } else if params.ports.len() == host_count {
+            ports.clone_from(&params.ports);
+        } else {
+            return Err(Error::builder(ErrorKind::DatabaseUrlIsInvalid(
+                "number of ports must match number of hosts".into(),
+            ))
+            .build());
+        }
+        for port in ports {
+            config.port(port);
         }
         if let Some(timeout) = params.driver_connect_timeout {
             config.connect_timeout(timeout);
@@ -213,7 +230,9 @@ impl KingbaseMysqlUrl {
         }
         config.pgbouncer_mode(self.pg_bouncer());
         let schema = self.schema().unwrap_or(super::DEFAULT_KINGBASE_MYSQL_SCHEMA);
-        config.search_path(format!("\"{}\"", schema.replace('"', "\"\"")));
+        if !self.pg_bouncer() {
+            config.search_path(format!("\"{}\"", schema.replace('"', "\"\"")));
+        }
         Ok(config)
     }
 }
@@ -222,20 +241,44 @@ impl KingbaseMysql {
     pub async fn new(url: KingbaseMysqlUrl) -> crate::Result<Self> {
         let config = url.to_config()?;
         let tls = make_tls_connector(url.ssl_params())?;
-        let (client, connection) = timeout::connect(url.connect_timeout(), config.connect(tls)).await?;
+        let (client, mut connection) = timeout::connect(url.connect_timeout(), config.connect(tls)).await?;
 
+        let backslash_escapes = Arc::new(RwLock::new(
+            connection.parameter("standard_conforming_strings") == Some("off"),
+        ));
+        let connection_strings = Arc::clone(&backslash_escapes);
         let handle = tokio::spawn(
-            connection
-                .map(|result| {
-                    if let Err(error) = result {
-                        tracing::error!("Error in Kingbase connection: {error:?}");
-                    }
-                })
-                .with_current_subscriber(),
+            std::future::poll_fn(move |cx| {
+                // Serialize the setting update with scanner reads: query replies
+                // can wake another runtime thread before this poll finishes.
+                let mut escapes = connection_strings.write().unwrap();
+                let result = std::pin::Pin::new(&mut connection).poll(cx);
+                *escapes = connection.parameter("standard_conforming_strings") == Some("off");
+                result
+            })
+            .map(|result| {
+                if let Err(error) = result {
+                    tracing::error!("Error in Kingbase connection: {error:?}");
+                }
+            })
+            .with_current_subscriber(),
         );
+
+        if client.compatible_mode() != kingbase_tokio_postgres::CompatibleMode::Mysql {
+            return Err(Error::builder(ErrorKind::QueryInvalidInput(format!(
+                "kingbase-mysql requires Mysql compatibility mode; the driver detected {:?}. Verify database_mode and mode-detection permissions.", client.compatible_mode(),
+            ))).build());
+        }
+
+        if url.pg_bouncer() {
+            let schema = url.schema().unwrap_or(super::DEFAULT_KINGBASE_MYSQL_SCHEMA);
+            let sql = format!("SET search_path = \"{}\"", schema.replace('"', "\"\""));
+            timeout::socket(url.socket_timeout(), client.simple_query(&sql)).await?;
+        }
 
         Ok(Self {
             client,
+            backslash_escapes,
             operation: Mutex::new(()),
             handle,
             socket_timeout: url.socket_timeout(),
@@ -323,7 +366,12 @@ impl KingbaseMysql {
         params: &[Value<'_>],
         types: Option<&[Type]>,
     ) -> crate::Result<Statement> {
-        check_kingbase_parameter_count(sql, params.len(), true)?;
+        check_kingbase_parameter_count_with_string_mode(
+            sql,
+            params.len(),
+            true,
+            *self.backslash_escapes.read().unwrap(),
+        )?;
         let mut hints = types.unwrap_or_default().to_vec();
         let mut infer_datetime = false;
         for (parameter, hint) in params.iter().zip(&mut hints) {
@@ -342,62 +390,58 @@ impl KingbaseMysql {
             self.perform_io(self.client.simple_query(&format!("SAVEPOINT {name}")))
                 .await?;
         }
-        let mut statement = loop {
-            match self.perform_io(self.client.prepare_typed(sql, &hints)).await {
-                Ok(statement) => break statement,
-                Err(error) => {
-                    if !infer_datetime || !matches!(error.original_code(), Some("42P18" | "42P08" | "42725")) {
-                        return Err(error);
-                    }
-                    // Indeterminate-parameter errors identify the unresolved $N,
-                    // even in localized messages. Keep other column-inferred types.
-                    let unresolved = (error.original_code() == Some("42P18"))
-                        .then(|| {
-                            error.original_message()?.split('$').skip(1).find_map(|tail| {
-                                tail.chars()
-                                    .take_while(char::is_ascii_digit)
-                                    .collect::<String>()
-                                    .parse::<usize>()
-                                    .ok()?
-                                    .checked_sub(1)
-                            })
-                        })
-                        .flatten();
-                    let mut fallback = hints.clone();
-                    for (index, (parameter, hint)) in params.iter().zip(&mut fallback).enumerate() {
-                        if matches!(&parameter.typed, crate::ast::ValueType::DateTime(Some(_)))
-                            && *hint == Type::UNKNOWN
-                            && unresolved.map_or(true, |unresolved| unresolved == index)
-                        {
-                            *hint = Type::MYSQL_DATETIME;
+        let result = async {
+            let mut statement = loop {
+                match self.perform_io(self.client.prepare_typed(sql, &hints)).await {
+                    Ok(statement) => break statement,
+                    Err(error) => {
+                        if !infer_datetime || !matches!(error.original_code(), Some("42P18" | "42P08" | "42725")) {
+                            return Err(error);
                         }
+                        // Indeterminate-parameter errors identify the unresolved $N,
+                        // even in localized messages. Keep other column-inferred types.
+                        let unresolved = (error.original_code() == Some("42P18"))
+                            .then(|| {
+                                error.original_message()?.split('$').skip(1).find_map(|tail| {
+                                    tail.chars()
+                                        .take_while(char::is_ascii_digit)
+                                        .collect::<String>()
+                                        .parse::<usize>()
+                                        .ok()?
+                                        .checked_sub(1)
+                                })
+                            })
+                            .flatten();
+                        let mut fallback = hints.clone();
+                        for (index, (parameter, hint)) in params.iter().zip(&mut fallback).enumerate() {
+                            if matches!(&parameter.typed, crate::ast::ValueType::DateTime(Some(_)))
+                                && *hint == Type::UNKNOWN
+                                && unresolved.map_or(true, |unresolved| unresolved == index)
+                            {
+                                *hint = Type::MYSQL_DATETIME;
+                            }
+                        }
+                        if fallback == hints {
+                            return Err(error);
+                        }
+                        if let Some(name) = &savepoint {
+                            self.perform_io(self.client.simple_query(&format!("ROLLBACK TO SAVEPOINT {name}")))
+                                .await?;
+                        }
+                        hints = fallback;
                     }
-                    if fallback == hints {
-                        return Err(error);
-                    }
-                    if let Some(name) = &savepoint {
-                        self.perform_io(self.client.simple_query(&format!("ROLLBACK TO SAVEPOINT {name}")))
-                            .await?;
-                    }
-                    hints = fallback;
                 }
-            }
-        };
-        if let Some(name) = &savepoint {
-            self.perform_io(self.client.simple_query(&format!("RELEASE SAVEPOINT {name}")))
-                .await?;
-        }
+            };
 
-        // Unconstrained or non-temporal contexts retain the previous DATETIME
-        // binding. Concrete temporal columns keep the database-inferred type.
-        let mut refined = statement.params().to_vec();
-        let mut changed = false;
-        for (index, (parameter, typ)) in params.iter().zip(&mut refined).enumerate() {
-            if parameter.is_null() {
-                continue;
-            }
-            let replacement =
-                if matches!(&parameter.typed, crate::ast::ValueType::DateTime(_))
+            // Unconstrained or non-temporal contexts retain the previous DATETIME
+            // binding. Concrete temporal columns keep the database-inferred type.
+            let mut refined = statement.params().to_vec();
+            let mut changed = false;
+            for (index, (parameter, typ)) in params.iter().zip(&mut refined).enumerate() {
+                if parameter.is_null() {
+                    continue;
+                }
+                let replacement = if matches!(&parameter.typed, crate::ast::ValueType::DateTime(_))
                     && types.and_then(|types| types.get(index)) == Some(&Type::MYSQL_DATETIME)
                 {
                     if matches!(
@@ -439,29 +483,42 @@ impl KingbaseMysql {
                 } else {
                     continue;
                 };
-            *typ = replacement;
-            changed = true;
+                *typ = replacement;
+                changed = true;
+            }
+            if changed {
+                statement = self.perform_io(self.client.prepare_typed(sql, &refined)).await?;
+            }
+            for typ in statement
+                .params()
+                .iter()
+                .chain(statement.columns().iter().map(|column| column.type_()))
+            {
+                column_type::ensure_supported_type(typ)?;
+            }
+
+            if statement.params().len() != params.len() {
+                return Err(Error::builder(ErrorKind::IncorrectNumberOfParameters {
+                    expected: statement.params().len(),
+                    actual: params.len(),
+                })
+                .build());
+            }
+
+            Ok(statement)
         }
-        if changed {
-            statement = self.perform_io(self.client.prepare_typed(sql, &refined)).await?;
-        }
-        for typ in statement
-            .params()
-            .iter()
-            .chain(statement.columns().iter().map(|column| column.type_()))
-        {
-            column_type::ensure_supported_type(typ)?;
+        .await;
+
+        if let Some(name) = &savepoint {
+            if result.is_err() {
+                self.perform_io(self.client.simple_query(&format!("ROLLBACK TO SAVEPOINT {name}")))
+                    .await?;
+            }
+            self.perform_io(self.client.simple_query(&format!("RELEASE SAVEPOINT {name}")))
+                .await?;
         }
 
-        if statement.params().len() != params.len() {
-            return Err(Error::builder(ErrorKind::IncorrectNumberOfParameters {
-                expected: statement.params().len(),
-                actual: params.len(),
-            })
-            .build());
-        }
-
-        Ok(statement)
+        result
     }
 
     async fn query_raw_impl(
@@ -475,10 +532,9 @@ impl KingbaseMysql {
         self.check_bind_variables_len(params)?;
         let converted_params = conversion::conv_params(params)?;
         let statement = self.prepare_statement(sql, params, types).await?;
-        let mut rows = Box::pin(
-            self.perform_io(self.client.query_raw(&statement, converted_params))
-                .await?,
-        );
+        let rows = self
+            .perform_io(self.client.query(&statement, &converted_params))
+            .await?;
 
         let names = statement
             .columns()
@@ -492,11 +548,7 @@ impl KingbaseMysql {
             .collect::<Vec<_>>();
         let mut result = ResultSet::new(names, types, Vec::new());
 
-        while let Some(row) = rows.next().await {
-            let row = match row {
-                Ok(row) => row,
-                Err(error) => return Err(self.map_driver_error(error).await),
-            };
+        for row in rows {
             result.rows.push(row.get_result_row()?);
         }
 
@@ -600,8 +652,200 @@ fn make_tls_connector(ssl_params: &SslParams) -> crate::Result<MakeTlsConnector>
 
 #[cfg(test)]
 mod tests {
+
+    #[tokio::test]
+    async fn issue_18_server_foreign_key_errors_keep_the_constraint_name() {
+        let conn = Quaint::new(CONN_STR.as_str()).await.unwrap();
+        conn.raw_cmd(r#"CREATE TEMPORARY TABLE `v5_fk_parent` (id INTEGER PRIMARY KEY);
+          CREATE TEMPORARY TABLE `v5_fk_child` (parent INTEGER, CONSTRAINT `v5_fk_constraint` FOREIGN KEY (parent) REFERENCES `v5_fk_parent`(id))"#).await.unwrap();
+        let error = conn
+            .query_raw(
+                r#"INSERT INTO `v5_fk_child` VALUES (?)"#,
+                &[crate::ast::Value::int32(99)],
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error.kind(), ErrorKind::ForeignKeyConstraintViolation { constraint: crate::error::DatabaseConstraint::Index(name) } if name == "v5_fk_constraint"),
+            "{error:?}"
+        );
+        assert_eq!(error.original_code(), Some("23503"));
+    }
+
+    #[tokio::test]
+    async fn issue_14_overflowing_numeric_parameters_do_not_write_infinity_or_rows() {
+        let conn = Quaint::new(CONN_STR.as_str()).await.unwrap();
+        conn.raw_cmd("CREATE TEMPORARY TABLE v5_issue14 (f FLOAT, d DOUBLE, n DECIMAL(20,4))")
+            .await
+            .unwrap();
+        for (column, value) in [
+            ("f", Value::double(1e100)),
+            ("f", Value::numeric("1e100".parse::<bigdecimal::BigDecimal>().unwrap())),
+            ("d", Value::numeric("1e1000".parse::<bigdecimal::BigDecimal>().unwrap())),
+            ("n", Value::double(f64::NAN)),
+        ] {
+            let error = conn
+                .query_raw(&format!("INSERT INTO v5_issue14 ({column}) VALUES (?)"), &[value])
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(
+                    error.kind(),
+                    ErrorKind::ConversionError(_) | ErrorKind::ValueOutOfRange { .. }
+                ),
+                "{error:?}"
+            );
+        }
+        assert!(conn
+            .query_raw("SELECT f FROM v5_issue14", &[])
+            .await
+            .unwrap()
+            .is_empty());
+    }
+
+    #[tokio::test]
+    async fn issue_16_unsigned_columns_accept_consistent_scalar_text_parameters() {
+        let conn = Quaint::new(CONN_STR.as_str()).await.unwrap();
+        conn.raw_cmd("CREATE TEMPORARY TABLE v5_issue16 (id INT, a INT UNSIGNED, b BIGINT UNSIGNED)")
+            .await
+            .unwrap();
+        for (id, value, expected) in [
+            (
+                1,
+                Value::numeric("42.000".parse::<bigdecimal::BigDecimal>().unwrap()),
+                42,
+            ),
+            (2, Value::double(42.0), 42),
+            (3, Value::float(42.0), 42),
+            (4, Value::boolean(true), 1),
+            (5, Value::boolean(false), 0),
+        ] {
+            conn.query_raw(
+                "INSERT INTO v5_issue16 VALUES (?, ?, ?)",
+                &[Value::int32(id), value.clone(), value],
+            )
+            .await
+            .unwrap();
+            let rows = conn
+                .query_raw(
+                    "SELECT CAST(a AS BIGINT), CAST(b AS BIGINT) FROM v5_issue16 WHERE id = ?",
+                    &[Value::int32(id)],
+                )
+                .await
+                .unwrap();
+            let row = rows.first().unwrap();
+            assert_eq!(row[0].as_i64(), Some(expected));
+            assert_eq!(row[1].as_i64(), Some(expected));
+        }
+        let maximum = Value::numeric("18446744073709551615".parse::<bigdecimal::BigDecimal>().unwrap());
+        conn.query_raw("INSERT INTO v5_issue16 VALUES (6, 0, ?)", &[maximum.clone()])
+            .await
+            .unwrap();
+        let rows = conn
+            .query_raw("SELECT CAST(b AS CHAR) FROM v5_issue16 WHERE b = ?", &[maximum])
+            .await
+            .unwrap();
+        assert_eq!(rows.first().unwrap()[0].as_str(), Some("18446744073709551615"));
+    }
+
+    #[tokio::test]
+    async fn issue_17_temporal_values_work_in_raw_string_contexts() {
+        let conn = Quaint::new(CONN_STR.as_str()).await.unwrap();
+        let instant = chrono::DateTime::parse_from_rfc3339("2024-07-31T14:37:36.123456Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        for (value, expected) in [
+            (Value::datetime(instant), instant.to_rfc3339()),
+            (Value::date(instant.date_naive()), instant.date_naive().to_string()),
+            (Value::time(instant.time()), instant.time().to_string()),
+        ] {
+            let result = conn.query_raw("SELECT CONCAT(?, '') AS value", &[value]).await.unwrap();
+            assert_eq!(result.first().unwrap()[0].as_str(), Some(expected.as_str()));
+        }
+    }
+
+    #[tokio::test]
+    async fn issue_20_typed_unicode_characters_roundtrip_without_truncation() {
+        let conn = Quaint::new(CONN_STR.as_str()).await.unwrap();
+        for character in ['a', '中', 'é', '🙂'] {
+            let result = conn
+                .query_raw_typed("SELECT ? AS value", &[Value::character(character)])
+                .await
+                .unwrap();
+            assert_eq!(
+                result.first().unwrap()[0].as_str(),
+                Some(character.to_string().as_str())
+            );
+        }
+    }
+
     use super::*;
     use crate::{connector::Queryable, single::Quaint, tests::test_api::kingbase_mysql::CONN_STR};
+
+    #[tokio::test]
+    async fn issue_3_socket_timeout_covers_result_rows() {
+        let mut url = url::Url::parse(CONN_STR.as_str()).unwrap();
+        url.query_pairs_mut().append_pair("socket_timeout", "1");
+        let connection = KingbaseMysql::new(KingbaseMysqlUrl::new(url).unwrap()).await.unwrap();
+        let result = tokio::time::timeout(
+            Duration::from_secs(5),
+            connection.query_raw("SELECT i AS value, REPEAT('x', 8192) AS padding, pg_sleep(CASE WHEN i = 128 THEN 2 ELSE 0 END)::TEXT AS delay FROM generate_series(1, 128) AS i", &[]),
+        )
+        .await
+        .expect("query result collection exceeded the socket timeout guard");
+        let Err(error) = result else {
+            panic!("query returned rows instead of honoring socket_timeout");
+        };
+        assert!(matches!(error.kind(), ErrorKind::SocketTimeout), "{error:?}");
+        connection.close().await;
+    }
+
+    #[tokio::test]
+    async fn issue_3_disconnect_during_result_read_marks_connection_unhealthy() {
+        let url = KingbaseMysqlUrl::new(url::Url::parse(CONN_STR.as_str()).unwrap()).unwrap();
+        let connection = KingbaseMysql::new(url).await.unwrap();
+        let observer = Quaint::new(CONN_STR.as_str()).await.unwrap();
+        let pid = connection
+            .query_raw("SELECT pg_backend_pid() AS pid", &[])
+            .await
+            .unwrap();
+        let pid = pid.first().unwrap()[0].as_i32().unwrap();
+        let query = connection.query_raw("SELECT i AS value, REPEAT('x', 8192) AS padding, pg_sleep(CASE WHEN i = 128 THEN 10 ELSE 0 END)::TEXT AS delay FROM generate_series(1, 128) AS i /* issue_3_result_read */", &[]);
+        let interrupt = async {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    let active = observer
+                        .query_raw(
+                            &format!(
+                                "SELECT query, wait_event FROM sys_stat_activity WHERE pid = {pid} AND state = 'active'"
+                            ),
+                            &[],
+                        )
+                        .await
+                        .unwrap();
+                    if active.first().is_some_and(|row| {
+                        row[0].as_str().is_some_and(|sql| sql.contains("issue_3_result_read"))
+                            && row[1]
+                                .as_str()
+                                .is_some_and(|event| event.to_ascii_lowercase().contains("sleep"))
+                    }) {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("the test query did not start executing");
+            // Drop only this test connection's transport after execution starts.
+            connection.handle.abort();
+        };
+        let (result, ()) = tokio::time::timeout(Duration::from_secs(7), async { tokio::join!(query, interrupt) })
+            .await
+            .expect("disconnect did not unblock result collection");
+        let error = result.unwrap_err();
+        assert!(error.is_closed(), "{error:?}");
+        assert!(!connection.is_healthy(), "closed query connection was left healthy");
+    }
 
     #[test]
     fn insert_classification_ignores_comments_and_literals() {
@@ -1305,6 +1549,61 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn issue_7_failed_datetime_prepare_keeps_transaction_usable() {
+        let connection = Quaint::new(CONN_STR.as_str()).await.unwrap();
+        let tx = connection.start_transaction(None).await.unwrap();
+        let error = tx
+            .query_raw_typed(
+                "SELECT ? FROM `v5_missing_datetime_prepare_table`",
+                &[Value::datetime(chrono::Utc::now())],
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.original_code(), Some("42P01"));
+        assert_eq!(tx.query_raw("SELECT 1", &[]).await.unwrap().len(), 1);
+        tx.commit().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn issue_7_refined_datetime_prepare_keeps_transaction_usable() {
+        let connection = Quaint::new(CONN_STR.as_str()).await.unwrap();
+        connection
+            .raw_cmd("CREATE TEMPORARY TABLE v5_prepare_schema (id INT)")
+            .await
+            .unwrap();
+        connection
+            .raw_cmd("CREATE FUNCTION pg_temp.v5_int_only(value INTEGER) RETURNS INTEGER AS 'SELECT $1' LANGUAGE sql")
+            .await
+            .unwrap();
+        let tx = connection.start_transaction(None).await.unwrap();
+        let error = tx
+            .query_raw_typed("SELECT pg_temp.v5_int_only(?)", &[Value::datetime(chrono::Utc::now())])
+            .await
+            .unwrap_err();
+        assert_eq!(error.original_code(), Some("42883"));
+        assert_eq!(tx.query_raw("SELECT 1", &[]).await.unwrap().len(), 1);
+        tx.commit().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn issue_7_multiple_unresolved_datetime_parameters_are_inferred() {
+        let connection = Quaint::new(CONN_STR.as_str()).await.unwrap();
+        let tx = connection.start_transaction(None).await.unwrap();
+        let datetime = chrono::Utc::now();
+        let result = tx
+            .query_raw_typed(
+                "SELECT pg_typeof(?)::text, pg_typeof(?)::text",
+                &[Value::datetime(datetime), Value::datetime(datetime)],
+            )
+            .await
+            .unwrap();
+        let row = result.first().unwrap();
+        assert_eq!(row[0].as_str(), Some("datetime"));
+        assert_eq!(row[1].as_str(), Some("datetime"));
+        tx.commit().await.unwrap();
+    }
+
+    #[tokio::test]
     async fn typed_datetime_parameters_follow_temporal_columns_and_keep_datetime_fallback() {
         let connection = Quaint::new(CONN_STR.as_str()).await.unwrap();
         connection
@@ -1461,15 +1760,35 @@ impl Queryable for KingbaseMysql {
     async fn raw_cmd(&self, cmd: &str) -> crate::Result<()> {
         metrics::query("kingbase.query", DB_SYSTEM_NAME, cmd, &[], move || async move {
             let _operation = self.operation.lock().await;
-            let command = cmd.trim().trim_end_matches(';').trim();
-            if command.eq_ignore_ascii_case("BEGIN") {
+            let transitions = transaction::statement_transitions(cmd, *self.backslash_escapes.read().unwrap());
+            if transitions.contains(&Some(true)) {
                 // Read before BEGIN: after a constraint error this session cannot
                 // run catalog queries until the caller rolls the transaction back.
                 self.refresh_index_names().await;
             }
             let names = super::error::index_names_from_sql(cmd);
             let has_index_comments = !names.is_empty();
-            if let Err(error) = self.perform_io(self.client.simple_query(cmd)).await {
+            let result = self
+                .perform_io(async {
+                    let mut messages = Box::pin(self.client.simple_query_raw(cmd).await?);
+                    let mut command = 0;
+                    while let Some(message) = messages.next().await {
+                        if matches!(
+                            message?,
+                            kingbase_tokio_postgres::SimpleQueryMessage::CommandComplete(_)
+                        ) {
+                            // Only completed statements changed the session state.
+                            // A later command in the same batch may still fail.
+                            if let Some(Some(active)) = transitions.get(command) {
+                                self.transaction_active.store(*active, Ordering::SeqCst);
+                            }
+                            command += 1;
+                        }
+                    }
+                    Ok::<_, kingbase_tokio_postgres::Error>(())
+                })
+                .await;
+            if let Err(error) = result {
                 if let Some(logical) = match error.kind() {
                     ErrorKind::UniqueConstraintViolation {
                         constraint: crate::error::DatabaseConstraint::Index(physical),
@@ -1491,11 +1810,6 @@ impl Queryable for KingbaseMysql {
                     return Err(mapped.build());
                 }
                 return Err(error);
-            }
-            if command.eq_ignore_ascii_case("BEGIN") {
-                self.transaction_active.store(true, Ordering::SeqCst);
-            } else if command.eq_ignore_ascii_case("COMMIT") || command.eq_ignore_ascii_case("ROLLBACK") {
-                self.transaction_active.store(false, Ordering::SeqCst);
             }
             if has_index_comments {
                 self.refresh_index_names().await;
@@ -1581,5 +1895,163 @@ impl KingbaseMysql {
 
         self.perform_io(self.client.execute(&statement, converted_params.as_slice()))
             .await
+    }
+}
+
+#[cfg(test)]
+mod remaining_issue_tests {
+    use crate::{prelude::Queryable, single::Quaint, tests::test_api::kingbase_mysql::CONN_STR, Value};
+    #[tokio::test]
+    async fn issue_34_unsigned_small_integers_roundtrip_with_metadata() {
+        let conn = Quaint::new(CONN_STR.as_str()).await.unwrap();
+        for (native, max) in [
+            ("TINYINT UNSIGNED", 255),
+            ("SMALLINT UNSIGNED", 65535),
+            ("MEDIUMINT UNSIGNED", 16777215),
+        ] {
+            conn.raw_cmd(&format!("CREATE TEMPORARY TABLE issue34(value {native})"))
+                .await
+                .unwrap();
+            for value in [0, 1, max] {
+                conn.execute_raw("INSERT INTO issue34(value) VALUES (?)", &[Value::int64(value)])
+                    .await
+                    .unwrap();
+            }
+            conn.execute_raw("INSERT INTO issue34(value) VALUES (?)", &[Value::null_int64()])
+                .await
+                .unwrap();
+            let rows = conn
+                .query_raw("SELECT value FROM issue34 ORDER BY value NULLS LAST", &[])
+                .await
+                .unwrap();
+            assert_eq!(rows.types(), vec![crate::connector::ColumnType::Int32]);
+            for (row, expected) in rows.iter().take(3).zip([0, 1, max]) {
+                assert_eq!(row[0].as_integer(), Some(expected));
+            }
+            assert!(rows.iter().last().unwrap()[0].is_null());
+            assert_eq!(
+                conn.query_raw("SELECT value FROM issue34 WHERE 1=0", &[])
+                    .await
+                    .unwrap()
+                    .types(),
+                rows.types()
+            );
+            conn.raw_cmd("DROP TABLE issue34").await.unwrap();
+        }
+    }
+}
+
+#[cfg(all(test, feature = "kingbase-oracle-native"))]
+mod compatibility_mode_regressions {
+    #[tokio::test]
+    async fn issue_45_provider_must_match_the_detected_compatibility_mode() {
+        use crate::{
+            single::Quaint,
+            tests::test_api::{kingbase_mysql, kingbase_oracle},
+        };
+        for (connection, from, to) in [
+            (kingbase_mysql::CONN_STR.as_str(), "kingbase-mysql", "kingbase-oracle"),
+            (kingbase_oracle::CONN_STR.as_str(), "kingbase-oracle", "kingbase-mysql"),
+        ] {
+            let url = connection.replacen(from, to, 1);
+            let error = match Quaint::new(&url).await {
+                Ok(_) => panic!("mismatched provider must fail"),
+                Err(error) => error,
+            };
+            assert!(error.to_string().contains("compatibility mode"), "{error:?}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod review_regressions {
+    use super::*;
+    use crate::tests::test_api::kingbase_mysql::CONN_STR;
+
+    #[tokio::test]
+    async fn review_failed_batch_keeps_only_executed_transaction_transitions() {
+        let conn = KingbaseMysql::new(KingbaseMysqlUrl::new(url::Url::parse(CONN_STR.as_str()).unwrap()).unwrap())
+            .await
+            .unwrap();
+        conn.raw_cmd("BEGIN").await.unwrap();
+        assert!(conn
+            .raw_cmd("COMMIT; SELECT * FROM __v5_review_missing_relation; BEGIN")
+            .await
+            .is_err());
+        assert!(!conn.transaction_active.load(Ordering::SeqCst));
+        assert!(conn
+            .raw_cmd("BEGIN; SELECT * FROM __v5_review_missing_relation; COMMIT")
+            .await
+            .is_err());
+        assert!(conn.transaction_active.load(Ordering::SeqCst));
+        conn.raw_cmd("ROLLBACK").await.unwrap();
+        conn.close().await;
+    }
+
+    #[tokio::test]
+    async fn review_escaped_string_content_does_not_end_a_transaction() {
+        let conn = KingbaseMysql::new(KingbaseMysqlUrl::new(url::Url::parse(CONN_STR.as_str()).unwrap()).unwrap())
+            .await
+            .unwrap();
+        conn.raw_cmd("SET standard_conforming_strings = off").await.unwrap();
+        conn.raw_cmd("BEGIN").await.unwrap();
+        conn.raw_cmd(r"SELECT 'it\'s; COMMIT; still a string'").await.unwrap();
+        assert!(conn.transaction_active.load(Ordering::SeqCst));
+        conn.raw_cmd("ROLLBACK").await.unwrap();
+        conn.close().await;
+    }
+}
+
+#[cfg(test)]
+mod review_parameter_regressions {
+    use super::*;
+    use crate::tests::test_api::kingbase_mysql::CONN_STR;
+    #[tokio::test]
+    async fn review_standard_strings_preserve_parameters_after_a_trailing_backslash() {
+        let conn = KingbaseMysql::new(KingbaseMysqlUrl::new(url::Url::parse(CONN_STR.as_str()).unwrap()).unwrap())
+            .await
+            .unwrap();
+        conn.raw_cmd("SET standard_conforming_strings = on").await.unwrap();
+        let sql = r"SELECT 'C:\' AS path, $1::integer AS n";
+        let direct = conn.client.query(sql, &[&7_i32]).await.unwrap();
+        assert_eq!(direct[0].get::<_, i32>(1), 7);
+        let rows = conn.query_raw(sql, &[Value::int32(7)]).await.unwrap();
+        assert_eq!(rows.first().unwrap()[1].as_integer(), Some(7));
+        conn.close().await;
+    }
+}
+
+#[cfg(all(test, feature = "kingbase-oracle-native"))]
+mod review_session_regressions {
+    use crate::{
+        prelude::Queryable,
+        single::Quaint,
+        tests::test_api::{kingbase_mysql, kingbase_oracle},
+        Value,
+    };
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn review_session_string_changes_are_observed_on_both_connectors() {
+        for url in [kingbase_mysql::CONN_STR.as_str(), kingbase_oracle::CONN_STR.as_str()] {
+            let conn = Quaint::new(url).await.unwrap();
+            for escapes in [false, true, false, true] {
+                conn.raw_cmd(if escapes {
+                    "SET standard_conforming_strings = off"
+                } else {
+                    "SET standard_conforming_strings = on"
+                })
+                .await
+                .unwrap();
+                let (sql, expected) = if escapes {
+                    (r"SELECT 'it\'s ?' AS text, $1::BIGINT AS n", "it's ?")
+                } else {
+                    (r"SELECT 'C:\' AS text, $1::BIGINT AS n", r"C:\")
+                };
+                let rows = conn.query_raw_typed(sql, &[Value::int32(7)]).await.unwrap();
+                let row = rows.first().unwrap();
+                assert_eq!(row[0].as_str(), Some(expected));
+                assert_eq!(row[1].as_integer(), Some(7));
+            }
+        }
     }
 }

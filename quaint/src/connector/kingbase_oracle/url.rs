@@ -56,7 +56,22 @@ impl KingbaseOracleUrl {
             return Err(Error::builder(kind).build());
         }
 
-        let query_params = KingbaseOracleUrlQueryParams::parse(&url)?;
+        let mut query_params = KingbaseOracleUrlQueryParams::parse(&url)?;
+        if query_params.dbname.is_none() {
+            query_params.dbname = url
+                .path()
+                .strip_prefix('/')
+                .filter(|name| !name.is_empty())
+                .map(|name| {
+                    percent_encoding::percent_decode_str(name)
+                        .decode_utf8()
+                        .map(|name| name.into_owned())
+                })
+                .transpose()
+                .map_err(|_| {
+                    Error::builder(ErrorKind::DatabaseUrlIsInvalid("invalid UTF-8 in database name".into())).build()
+                })?;
+        }
 
         Ok(Self { url, query_params })
     }
@@ -66,7 +81,7 @@ impl KingbaseOracleUrl {
     }
 
     pub fn dbname(&self) -> Option<&str> {
-        self.url.path().strip_prefix('/').filter(|name| !name.is_empty())
+        self.query_params.dbname.as_deref()
     }
 
     pub fn schema(&self) -> Option<&str> {
@@ -228,7 +243,7 @@ impl KingbaseOracleUrlQueryParams {
                 "max_idle_connection_lifetime" => max_idle_connection_lifetime = parse_optional_timeout(&value)?,
                 "user" => user = Some(driver_value.clone()),
                 "password" => password = Some(driver_value.clone()),
-                "dbname" => dbname = Some(driver_value.clone()),
+                "dbname" => dbname = Some(value.into_owned()),
                 "options" => options = Some(driver_value.clone()),
                 "application_name" => application_name = Some(driver_value.clone()),
                 "sslmode" => ssl_mode = Some(parse_choice(&driver_value, &["disable", "prefer", "require"])?),
@@ -241,9 +256,9 @@ impl KingbaseOracleUrlQueryParams {
                 }
                 "port" => {
                     for port in driver_value.split(',') {
-                        // Preserve the driver's handling of an empty query-string port.
+                        // Empty ports use the Kingbase provider default.
                         ports.push(if port.is_empty() {
-                            5432
+                            super::DEFAULT_KINGBASE_ORACLE_PORT
                         } else {
                             parse_connection_value(port)?
                         });
@@ -355,6 +370,44 @@ fn parse_optional_timeout(value: &str) -> crate::Result<Option<Duration>> {
 
 #[cfg(test)]
 mod tests {
+
+    #[cfg(feature = "kingbase-oracle-native")]
+    #[test]
+    fn issue_22_database_name_matches_the_decoded_connection_target() {
+        for (suffix, expected) in [
+            ("/app%20db", "app db"),
+            ("/a%2520b", "a%20b"),
+            ("/ignored?dbname=app_db", "app_db"),
+            ("/ignored?dbname=app%20db", "app db"),
+            ("/ignored?dbname=first&db%6eame=last", "last"),
+        ] {
+            let url = KingbaseOracleUrl::new(
+                url::Url::parse(&format!("kingbase-oracle://user:password@localhost{suffix}")).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(url.dbname(), Some(expected));
+            assert_eq!(url.to_config().unwrap().get_dbname(), Some(expected));
+        }
+    }
+
+    #[cfg(feature = "kingbase-oracle-native")]
+    #[test]
+    fn issue_27_host_ports_use_kingbase_defaults_and_query_overrides() {
+        for (authority, query, expected) in [
+            ("node1:54326", "?port=54327", vec![54327]),
+            ("node1,node2", "", vec![54321, 54321]),
+            ("node1,node2:54326", "", vec![54321, 54326]),
+            ("node1,node2", "?port=54325,54326", vec![54325, 54326]),
+        ] {
+            let url = KingbaseOracleUrl::new(
+                url::Url::parse(&format!("kingbase-oracle://user:password@{authority}/app{query}")).unwrap(),
+            )
+            .unwrap();
+            let config = url.to_config().unwrap();
+            assert_eq!(config.get_hosts().len(), expected.len());
+            assert_eq!(config.get_ports(), expected);
+        }
+    }
     use super::{KingbaseOracleUrl, SslAcceptMode};
     use url::Url;
 
@@ -369,7 +422,7 @@ mod tests {
         let config = url.to_config().unwrap();
 
         assert!(config.get_pgbouncer_mode());
-        assert_eq!(config.get_search_path().map(String::as_str), Some("\"tenant\""));
+        assert_eq!(config.get_search_path(), None);
     }
 
     #[test]
@@ -484,7 +537,9 @@ mod config_tests {
         let schema = schema
             .as_deref()
             .unwrap_or(super::super::DEFAULT_KINGBASE_ORACLE_SCHEMA);
-        config.search_path(format!("\"{}\"", schema.replace('"', "\"\"")));
+        if !pg_bouncer {
+            config.search_path(format!("\"{}\"", schema.replace('"', "\"\"")));
+        }
 
         Ok(config)
     }
@@ -507,12 +562,56 @@ mod config_tests {
         )
     }
 
+    // Routing and decoded database names are checked by the dedicated issue
+    // regressions. Keep comparing every unaffected driver setting here.
+    fn assert_unaffected_settings(actual: &Config, expected: &Config, value: &str) {
+        macro_rules! same {
+            ($($getter:ident),+ $(,)?) => { $(assert_eq!(actual.$getter(), expected.$getter(), "{}: {}", value, stringify!($getter));)+ };
+        }
+        same!(
+            get_user,
+            get_password,
+            get_kingbase_client_cert,
+            get_kingbase_client_key,
+            get_kingbase_client_key_password,
+            get_options,
+            get_application_name,
+            get_ssl_mode,
+            get_ssl_negotiation,
+            get_hosts,
+            get_hostaddrs,
+            get_connect_timeout,
+            get_tcp_user_timeout,
+            get_keepalives,
+            get_keepalives_idle,
+            get_keepalives_interval,
+            get_keepalives_retries,
+            get_target_session_attrs,
+            get_channel_binding,
+            get_load_balance_hosts,
+            get_pgbouncer_mode,
+            get_search_path
+        );
+    }
+
+    #[test]
+    fn issue_33_pgbouncer_omits_startup_search_path() {
+        for (query, expected) in [
+            ("schema=tenant", Some("\"tenant\"")),
+            ("schema=tenant&pgbouncer=true", None),
+        ] {
+            let url = KingbaseOracleUrl::new(Url::parse(&format!("kingbase-oracle://localhost/app?{query}")).unwrap())
+                .unwrap();
+            assert_eq!(url.to_config().unwrap().get_search_path().map(String::as_str), expected);
+        }
+    }
+
     fn assert_same_config(value: &str) {
         let raw = Url::parse(value).unwrap();
         let expected = previous_config(&raw).unwrap();
         let url = KingbaseOracleUrl::new(raw).unwrap();
         let actual = url.to_config().unwrap();
-        assert_eq!(actual, expected, "{value}");
+        assert_unaffected_settings(&actual, &expected, value);
         assert_eq!(actual.get_password(), expected.get_password(), "{value}");
         assert_eq!(actual.get_ssl_negotiation(), expected.get_ssl_negotiation(), "{value}");
         assert_eq!(actual.get_pgbouncer_mode(), expected.get_pgbouncer_mode(), "{value}");
@@ -592,9 +691,9 @@ mod config_tests {
             "kingbase-oracle://localhost/db%FF",
             "kingbase-oracle:///app",
         ] {
-            let url = KingbaseOracleUrl::new(Url::parse(value).unwrap()).unwrap();
-            assert!(previous_config(&url.url).is_err());
-            assert!(url.to_config().is_err());
+            let raw = Url::parse(value).unwrap();
+            assert!(previous_config(&raw).is_err());
+            assert!(KingbaseOracleUrl::new(raw).and_then(|url| url.to_config()).is_err());
         }
     }
 
@@ -649,7 +748,7 @@ mod config_tests {
             let new = KingbaseOracleUrl::new(parsed).and_then(|url| url.to_config());
             match (old, new) {
                 (Ok(old), Ok(new)) => {
-                    assert_eq!(old, new, "{value}");
+                    assert_unaffected_settings(&new, &old, &value);
                     assert_eq!(old.get_password(), new.get_password(), "{value}");
                 }
                 (Err(_), Err(_)) => {}
@@ -695,7 +794,7 @@ mod config_tests {
                 let old = previous_config(&raw);
                 let new = KingbaseOracleUrl::new(raw).and_then(|url| url.to_config());
                 match (old, new) {
-                    (Ok(old), Ok(new)) => assert_eq!(old, new, "{value}"),
+                    (Ok(old), Ok(new)) => assert_unaffected_settings(&new, &old, &value),
                     (Err(_), Err(_)) => (),
                     (old, new) => panic!("config acceptance changed: {value}: old={old:?} new={new:?}"),
                 }

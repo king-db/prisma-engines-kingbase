@@ -102,7 +102,14 @@ impl From<kingbase_tokio_postgres::error::Error> for Error {
 fn try_extracting_parameter_error(err: &kingbase_tokio_postgres::error::Error) -> Option<Error> {
     use std::error::Error as _;
 
-    let source = err.source()?.downcast_ref::<Error>()?;
+    let source = err.source()?;
+    if source.is::<kingbase_postgres_types::kingbase::MySqlBitError>()
+        || source.is::<kingbase_postgres_types::kingbase::MySqlDateError>()
+        || source.is::<kingbase_postgres_types::kingbase::MySqlTimeError>()
+    {
+        return Some(Error::builder(ErrorKind::value_out_of_range(source.to_string())).build());
+    }
+    let source = source.downcast_ref::<Error>()?;
     let kind = match source.kind() {
         ErrorKind::ValueOutOfRange { message } => ErrorKind::value_out_of_range(message.clone()),
         ErrorKind::ConversionError(message) => ErrorKind::conversion(message.clone()),
@@ -152,4 +159,52 @@ fn try_extracting_io_error(err: &kingbase_tokio_postgres::error::Error) -> Optio
             ))))
         })
         .map(|kind| Error::builder(kind).build())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bytes::BytesMut;
+    use kingbase_postgres_types::kingbase::{MySqlBit, MySqlDate, MySqlTime};
+    use kingbase_postgres_types::{IsNull, ToSql, Type};
+
+    #[derive(Debug)]
+    struct OutOfRangeParameter(u8);
+
+    impl ToSql for OutOfRangeParameter {
+        fn to_sql(&self, _: &Type, _: &mut BytesMut) -> Result<IsNull, Box<dyn std::error::Error + Sync + Send>> {
+            let error: Box<dyn std::error::Error + Sync + Send> = match self.0 {
+                0 => Box::new(MySqlBit::from_u64(7, 128).unwrap_err()),
+                1 => Box::new(MySqlDate::from_ymd(10_000_000, 1, 1).unwrap_err()),
+                _ => Box::new(MySqlTime::from_parts(false, u32::MAX, 0, 0, 0).unwrap_err()),
+            };
+            Err(error)
+        }
+        fn accepts(_: &Type) -> bool {
+            true
+        }
+        kingbase_postgres_types::to_sql_checked!();
+    }
+
+    #[tokio::test]
+    async fn issue_21_mysql_codec_range_errors_keep_value_out_of_range_classification() {
+        use crate::{
+            connector::{KingbaseMysql, KingbaseMysqlUrl},
+            tests::test_api::kingbase_mysql::CONN_STR,
+        };
+        let connection =
+            KingbaseMysql::new(KingbaseMysqlUrl::new(url::Url::parse(CONN_STR.as_str()).unwrap()).unwrap())
+                .await
+                .unwrap();
+        for tag in 0..3 {
+            let driver_error = connection
+                .client
+                .query("SELECT $1::text", &[&OutOfRangeParameter(tag)])
+                .await
+                .unwrap_err();
+            let error: Error = driver_error.into();
+            assert!(matches!(error.kind(), ErrorKind::ValueOutOfRange { .. }), "{error:?}");
+        }
+        connection.close().await;
+    }
 }

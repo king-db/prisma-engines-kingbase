@@ -300,8 +300,7 @@ impl SqlFlavour for KingbaseMysqlFlavour {
                 .raw_cmd(&format!("CREATE DATABASE {}", quote_identifier(&name)))
                 .await
                 .map_err(|err| err.into_shadow_db_creation_error())?;
-            let mut url = params.raw_url.clone();
-            url.set_path(&format!("/{name}"));
+            let url = database_url(&params.raw_url, &name);
             let mut shadow = KingbaseMysqlFlavour::default();
             shadow.set_params(ConnectorParams {
                 connection_string: url.to_string(),
@@ -377,17 +376,26 @@ async fn apply_migrations_and_describe(
     connector.describe_schema(namespaces).await
 }
 
+fn database_url(url: &Url, database_name: &str) -> Url {
+    let mut database_url = url.clone();
+    database_url.set_path(&format!("/{database_name}"));
+    database_url
+        .query_pairs_mut()
+        .clear()
+        .extend_pairs(url.query_pairs().filter(|(key, _)| key != "dbname"));
+    database_url
+}
+
 fn maintenance_url(url: &Url, database_name: &str) -> Url {
-    let mut maintenance_url = url.clone();
     let maintenance_database = if database_name.eq_ignore_ascii_case("test") {
         "template1"
     } else {
         "test"
     };
-    maintenance_url.set_path(&format!("/{maintenance_database}"));
+    let mut maintenance_url = database_url(url, maintenance_database);
     let query = url
         .query_pairs()
-        .filter(|(key, _)| key != "schema")
+        .filter(|(key, _)| key != "schema" && key != "dbname")
         .map(|(key, value)| (key.into_owned(), value.into_owned()))
         .collect::<Vec<_>>();
     maintenance_url
@@ -422,4 +430,25 @@ where
 pub(crate) fn index_is_created_separately(index: sql_schema_describer::walkers::IndexWalker<'_>) -> bool {
     index.index_type() == sql_schema_describer::IndexType::Fulltext
         || (index.is_unique() && index.columns().any(|column| column.length().is_some()))
+}
+
+#[cfg(test)]
+mod issue_22_tests {
+    use super::*;
+    #[test]
+    fn derived_database_urls_remove_inherited_database_overrides() {
+        let url = Url::parse(
+            "kingbase-mysql://u:p@localhost/ignored?dbname=first&db%6eame=app&schema=tenant&connect_timeout=7",
+        )
+        .unwrap();
+        let shadow = database_url(&url, "v5_shadow_probe");
+        assert_eq!(
+            KingbaseMysqlUrl::new(shadow.clone()).unwrap().dbname(),
+            Some("v5_shadow_probe")
+        );
+        assert!(!shadow.query_pairs().any(|(key, _)| key == "dbname"));
+        let admin = maintenance_url(&url, "app");
+        assert_eq!(KingbaseMysqlUrl::new(admin.clone()).unwrap().dbname(), Some("test"));
+        assert!(!admin.query_pairs().any(|(key, _)| key == "dbname" || key == "schema"));
+    }
 }

@@ -1,4 +1,5 @@
-use schema_core::schema_connector::Namespaces;
+use schema_core::schema_connector::SchemaConnector;
+use schema_core::schema_connector::{DiffTarget, Namespaces};
 use sql_migration_tests::test_api::*;
 use sql_schema_describer::{ColumnTypeFamily, ForeignKeyAction};
 
@@ -2627,4 +2628,283 @@ fn oracle_additional_native_types_roundtrip_without_repeated_migrations(mut api:
     assert_eq!(row["row"].as_str(), Some("AAAAAAAAAAABAAAAAAAAAAA"));
     assert_eq!(row["universal"].as_str(), Some("AAAAAAAAAAABAAAAAAAAAAA"));
     assert_eq!(row["integer"].as_integer(), Some(7));
+}
+
+#[test_connector(tags(KingbaseOracle))]
+fn oracle_dropped_covering_index_and_foreign_key_rename_preserve_data(api: TestApi) {
+    let initial = r#"
+        model Parent {
+            id Int @id
+            children Child[]
+        }
+        model Child {
+            id Int @id
+            parentId Int
+            extra Int
+            parent Parent @relation(fields: [parentId], references: [id], map: "old_fk")
+            @@unique([parentId, extra], map: "covering_unique")
+        }
+    "#;
+    api.schema_push_w_datasource(initial).send().assert_green();
+    api.raw_cmd(
+        r#"INSERT INTO "Parent" (id) VALUES (1); INSERT INTO "Child" (id, "parentId", extra) VALUES (1, 1, 2)"#,
+    );
+    let next = initial
+        .replace("old_fk", "new_fk")
+        .replace("@@unique([parentId, extra], map: \"covering_unique\")", "");
+    api.schema_push_w_datasource(&next)
+        .send()
+        .assert_green()
+        .assert_has_executed_steps();
+    api.assert_schema()
+        .assert_table("Child", |table| table.assert_fk_with_name("new_fk"));
+    let row = api
+        .query_raw(r#"SELECT COUNT(*)::BIGINT AS count FROM "Child""#, &[])
+        .into_single()
+        .unwrap();
+    assert_eq!(row.get("count").unwrap().as_integer(), Some(1));
+    api.schema_push_w_datasource(&next)
+        .send()
+        .assert_green()
+        .assert_no_steps();
+}
+
+#[test_connector(tags(KingbaseOracle))]
+fn issue_12_datamodel_sequence_removal_uses_the_connected_schema(mut api: TestApi) {
+    use quaint::{prelude::Queryable, single::Quaint};
+    api.raw_cmd("CREATE SCHEMA app; CREATE SEQUENCE public.item_id_seq");
+    let mut url: url::Url = api.connection_string().parse().unwrap();
+    let params = url
+        .query_pairs()
+        .filter(|(key, _)| key != "schema")
+        .map(|(key, value)| (key.into_owned(), value.into_owned()))
+        .collect::<Vec<_>>();
+    url.query_pairs_mut()
+        .clear()
+        .extend_pairs(params)
+        .append_pair("schema", "app");
+    let initial = api.datamodel_with_provider("model item {\n id Int @id @default(autoincrement())\n}");
+    let next = initial.replace("@default(autoincrement())", "");
+    let script = api.connector_diff(
+        DiffTarget::Datamodel(vec![("schema.prisma".into(), initial.clone().into())]),
+        DiffTarget::Datamodel(vec![("schema.prisma".into(), next.clone().into())]),
+        None,
+    );
+    let mut engine = api.new_engine_with_connection_strings(url.to_string(), None);
+    engine.schema_push(&initial).send().assert_green();
+    let conn = tok(Quaint::new(url.as_str())).unwrap();
+    tok(conn.raw_cmd(&script)).unwrap();
+    let rows = tok(conn.query_raw(
+        "SELECT to_regclass('public.item_id_seq') IS NOT NULL, to_regclass('app.item_id_seq') IS NULL",
+        &[],
+    ))
+    .unwrap();
+    let row = rows.first().unwrap();
+    assert_eq!(row[0].as_bool(), Some(true));
+    assert_eq!(row[1].as_bool(), Some(true));
+    engine.schema_push(&next).send().assert_green().assert_no_steps();
+}
+
+#[test_connector(tags(KingbaseOracle))]
+fn issue_13_autoincrement_migration_script_executes_with_one_block_terminator(mut api: TestApi) {
+    let initial = api.datamodel_with_provider("model item {\n id Int @id\n}");
+    let target = initial.replace("id Int @id", "id Int @id @default(autoincrement())");
+    api.schema_push(&initial).send().assert_green();
+    api.raw_cmd("INSERT INTO item (id) VALUES (41)");
+    let script = api.connector_diff(
+        DiffTarget::Datamodel(vec![("schema.prisma".into(), initial.into())]),
+        DiffTarget::Datamodel(vec![("schema.prisma".into(), target.clone().into())]),
+        None,
+    );
+    assert!(!script.contains("END;;"), "{script}");
+    api.raw_cmd(&script);
+    api.raw_cmd("INSERT INTO item DEFAULT VALUES");
+    let row = api
+        .query_raw("SELECT CAST(MAX(id) AS BIGINT) AS id FROM item", &[])
+        .into_single()
+        .unwrap();
+    assert_eq!(row.get("id").unwrap().as_integer(), Some(42));
+    api.schema_push(&target).send().assert_green().assert_no_steps();
+}
+
+#[test_connector(tags(KingbaseOracle))]
+fn issue_29_oracle_type_changes_handle_old_defaults_and_owned_sequences(mut api: TestApi) {
+    for (before, after) in [
+        ("String @db.VarChar2(20) @default(\"abc\")", "Int @default(0)"),
+        ("String @db.VarChar2(20) @default(\"abc\")", "Int"),
+        ("Int @default(autoincrement()) @unique", "String @unique"),
+        (
+            "Int @db.Number(10,0) @default(autoincrement()) @unique",
+            "String @unique",
+        ),
+        (
+            "BigInt @db.Number(18,0) @default(autoincrement()) @unique",
+            "String @unique",
+        ),
+    ] {
+        let initial = format!("model oracle_default_probe {{\n id Int @id\n value {before}\n}}");
+        api.schema_push_w_datasource(&initial).send().assert_green();
+        let next = format!("model oracle_default_probe {{\n id Int @id\n value {after}\n}}");
+        api.schema_push_w_datasource(&next)
+            .force(true)
+            .send()
+            .assert_executable();
+        api.schema_push_w_datasource(&next)
+            .send()
+            .assert_green()
+            .assert_no_steps();
+        if after == "Int @default(0)" {
+            api.raw_cmd("INSERT INTO oracle_default_probe(id) VALUES(1)");
+            api.query_raw("SELECT CAST(value AS BIGINT) AS value FROM oracle_default_probe", &[])
+                .assert_single_row(|row| row.assert_int_value("value", 0));
+        } else {
+            let row=api.query_raw("SELECT column_default FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='oracle_default_probe' AND column_name='value'",&[]).into_single().unwrap();
+            let default = row.get("column_default").unwrap();
+            // R2 records DEFAULT NULL as a typed expression in this view.
+            assert!(
+                default.is_null()
+                    || default
+                        .as_str()
+                        .is_some_and(|value| value == "NULL" || value.starts_with("NULL::"))
+            );
+            let row = api
+                .query_raw(
+                    "SELECT count(*) AS n FROM information_schema.sequences WHERE sequence_schema=current_schema()",
+                    &[],
+                )
+                .into_single()
+                .unwrap();
+            assert_eq!(row.get("n").unwrap().as_integer(), Some(0));
+        }
+        api.raw_cmd("DROP TABLE oracle_default_probe");
+    }
+}
+
+#[test_connector(tags(KingbaseOracle))]
+fn issue_31_datetime_and_json_text_bind_to_native_wire_types(mut api: TestApi) {
+    use quaint::Value;
+    let timestamp = chrono::DateTime::parse_from_rfc3339("2026-01-02T12:34:56Z")
+        .unwrap()
+        .with_timezone(&chrono::Utc);
+    for (native, expected) in [
+        ("pg_catalog.date", "2026-01-02"),
+        ("TIME", "12:34:56"),
+        ("TIMETZ", "12:34:56+00"),
+    ] {
+        let sql = format!("SELECT CAST(CAST($1 AS {native}) AS TEXT) AS value");
+        api.query_raw(&sql, &[Value::datetime(timestamp)])
+            .assert_single_row(|row| row.assert_text_value("value", expected));
+        assert!(api
+            .query_raw(&sql, &[Value::null_datetime()])
+            .into_single()
+            .unwrap()
+            .get("value")
+            .unwrap()
+            .is_null());
+    }
+    for native in ["JSON", "JSONB"] {
+        let sql = format!("SELECT CAST(CAST($1 AS {native}) AS TEXT) AS value");
+        let row = api
+            .query_raw(&sql, &[Value::text(r#"{"value":42}"#)])
+            .into_single()
+            .unwrap();
+        let actual: serde_json::Value = serde_json::from_str(row.get("value").unwrap().as_str().unwrap()).unwrap();
+        assert_eq!(actual, serde_json::json!({"value":42}));
+    }
+}
+
+#[test_connector(tags(KingbaseOracle))]
+fn issue_32_merge_upserts_handle_alias_collisions_and_empty_updates(mut api: TestApi) {
+    use quaint::{
+        ast::{Insert, OnConflict, Update},
+        visitor::{KingbaseOracle, Visitor},
+    };
+    for table in ["users", "source", "_prisma_source"] {
+        api.raw_cmd(&format!(
+            r#"CREATE TABLE "{table}"(id INT PRIMARY KEY, name VARCHAR2(20))"#
+        ));
+        for (id, name, empty) in [
+            (1, "created", false),
+            (1, "updated", false),
+            (1, "ignored", true),
+            (2, "inserted", true),
+        ] {
+            let insert: Insert<'_> = Insert::single_into(table).value("id", id).value("name", name).into();
+            let update = if empty {
+                Update::table(table)
+            } else {
+                Update::table(table).set("name", name)
+            };
+            let (sql, params) =
+                KingbaseOracle::build(insert.on_conflict(OnConflict::Update(update, vec!["id".into()]))).unwrap();
+            api.query_raw(&sql, &params);
+        }
+        api.query_raw(&format!(r#"SELECT name FROM "{table}" WHERE id=1"#), &[])
+            .assert_single_row(|row| row.assert_text_value("name", "updated"));
+        api.query_raw(&format!(r#"SELECT name FROM "{table}" WHERE id=2"#), &[])
+            .assert_single_row(|row| row.assert_text_value("name", "inserted"));
+    }
+}
+
+#[test_connector(tags(KingbaseOracle))]
+fn issue_39_renamed_unique_constraints_release_the_old_name(mut api: TestApi) {
+    let initial = "model unique_rename {\n id Int @id\n a Int @unique(map:\"uq_old\")\n b Int\n}";
+    api.schema_push_w_datasource(initial).send().assert_green();
+    let renamed = initial.replace("uq_old", "uq_new");
+    let schema = api.datamodel_with_provider(&renamed);
+    let script = api.connector_diff(
+        DiffTarget::Database,
+        DiffTarget::Datamodel(vec![("schema.prisma".into(), schema.into())]),
+        None,
+    );
+    assert!(
+        script.contains("ALTER INDEX") && script.contains("RENAME TO"),
+        "{script}"
+    );
+    api.schema_push_w_datasource(&renamed).send().assert_green();
+    let reused = renamed.replace("b Int", "b Int @unique(map:\"uq_old\")");
+    api.schema_push_w_datasource(&reused)
+        .force(true)
+        .send()
+        .assert_executable();
+    api.schema_push_w_datasource(&reused)
+        .send()
+        .assert_green()
+        .assert_no_steps();
+    api.query_raw("SELECT count(*) AS n FROM sys_catalog.sys_constraint WHERE conrelid='unique_rename'::regclass AND conname IN ('uq_old','uq_new')",&[]).assert_single_row(|row| row.assert_int_value("n",2));
+    api.raw_cmd("INSERT INTO unique_rename VALUES(1,11,21)");
+    assert!(tok(api
+        .connector
+        .db_execute("INSERT INTO unique_rename VALUES(2,11,22)".into()))
+    .is_err());
+    assert!(tok(api
+        .connector
+        .db_execute("INSERT INTO unique_rename VALUES(3,12,21)".into()))
+    .is_err());
+}
+
+#[test_connector(tags(KingbaseOracle))]
+fn issue_45_ambiguous_sequence_boundaries_do_not_collide(mut api: TestApi) {
+    let schema = "model sale_item {\n id Int @id @default(autoincrement())\n}\nmodel sale {\n item_id Int @id @default(autoincrement())\n}";
+    api.schema_push_w_datasource(schema).send().assert_green();
+    api.raw_cmd("INSERT INTO sale_item DEFAULT VALUES; INSERT INTO sale DEFAULT VALUES");
+    api.query_raw("SELECT id::BIGINT AS id FROM sale_item", &[])
+        .assert_single_row(|row| row.assert_int_value("id", 1));
+    api.query_raw("SELECT item_id::BIGINT AS id FROM sale", &[])
+        .assert_single_row(|row| row.assert_int_value("id", 1));
+    api.schema_push_w_datasource(schema)
+        .send()
+        .assert_green()
+        .assert_no_steps();
+    api.schema_push_w_datasource(schema.replace("@default(autoincrement())", ""))
+        .send()
+        .assert_green();
+    let row = api
+        .query_raw(
+            "SELECT count(*)::BIGINT AS n FROM information_schema.sequences WHERE sequence_schema=current_schema()",
+            &[],
+        )
+        .into_single()
+        .unwrap();
+    assert_eq!(row["n"].as_integer(), Some(0));
 }

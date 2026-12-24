@@ -4123,11 +4123,10 @@ async fn oracle_inferred_integer_bindings_reject_overflow(api: &mut dyn TestApi)
             .query_raw(&format!("INSERT INTO \"{table}\" (value) VALUES ($1)"), &[parameter])
             .await
             .unwrap_err();
-        let ErrorKind::QueryError(driver_error) = error.kind() else {
+        let ErrorKind::ConversionError(message) = error.kind() else {
             panic!("Expected a local parameter encoding error, got {error:?}");
         };
-        let source = driver_error.source().expect("parameter conversion error");
-        assert!(source.to_string().contains("Unable to fit integer value"), "{source}");
+        assert!(message.contains("Unable to fit integer value"), "{message}");
         assert!(api
             .conn()
             .query_raw(&format!("SELECT value FROM \"{table}\""), &[])
