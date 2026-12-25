@@ -1,4 +1,4 @@
-use crate::{logging, mssql, mysql, postgres, Capabilities, Tags};
+use crate::{kingbase_mysql, kingbase_oracle, logging, mssql, mysql, postgres, Capabilities, Tags};
 use enumflags2::BitFlags;
 use once_cell::sync::Lazy;
 use quaint::single::Quaint;
@@ -72,6 +72,22 @@ static DB_UNDER_TEST: Lazy<Result<DbUnderTest, String>> = Lazy::new(|| {
                 max_ddl_refresh_delay: max_refresh_delay,
             })
         }
+        "kingbase" | "kingbase-mysql" => Ok(DbUnderTest {
+            tags: Tags::KingbaseMysql.into(),
+            database_url,
+            capabilities: Capabilities::Enums | Capabilities::Json,
+            provider: "kingbase-mysql",
+            shadow_database_url,
+            max_ddl_refresh_delay: None,
+        }),
+        "kingbase-oracle" => Ok(DbUnderTest {
+            tags: Tags::KingbaseOracle.into(),
+            database_url,
+            capabilities: Capabilities::CreateDatabase | Capabilities::Enums | Capabilities::Json,
+            provider: "kingbase-oracle",
+            shadow_database_url,
+            max_ddl_refresh_delay: None,
+        }),
         "postgresql" | "postgres" => Ok({
             let tags = postgres::get_postgres_tags(&database_url)?;
 
@@ -168,6 +184,18 @@ impl TestApiArgs {
 
     pub async fn create_mysql_database(&self) -> (&'static str, String) {
         mysql::create_mysql_database(self.database_url(), self.test_function_name)
+            .await
+            .unwrap()
+    }
+
+    pub async fn create_kingbase_mysql_database(&self) -> (String, String) {
+        kingbase_mysql::create_kingbase_mysql_database(self.database_url(), self.test_function_name)
+            .await
+            .unwrap()
+    }
+
+    pub async fn create_kingbase_oracle_database(&self) -> (String, String) {
+        kingbase_oracle::create_kingbase_oracle_database(self.database_url(), self.test_function_name)
             .await
             .unwrap()
     }

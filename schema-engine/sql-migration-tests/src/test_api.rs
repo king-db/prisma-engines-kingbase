@@ -1,4 +1,4 @@
-pub use crate::assertions::{MigrationsAssertions, ResultSetExt, SchemaAssertion};
+pub use crate::assertions::{integer_value, MigrationsAssertions, ResultSetExt, SchemaAssertion};
 pub use expect_test::expect;
 pub use schema_core::{
     json_rpc::types::{
@@ -58,6 +58,16 @@ impl TestApi {
         let connector = root.new_engine().connector;
 
         TestApi { root, connector }
+    }
+
+    /// Instantiate another engine for the same server with explicit connection URLs.
+    pub fn new_engine_with_connection_strings(
+        &self,
+        connection_string: String,
+        shadow_database_connection_string: Option<String>,
+    ) -> crate::multi_engine_test_api::EngineTestApi {
+        self.root
+            .new_engine_with_connection_strings(connection_string, shadow_database_connection_string)
     }
 
     pub fn args(&self) -> &TestApiArgs {
@@ -213,6 +223,14 @@ impl TestApi {
         out
     }
 
+    pub fn is_kingbase_mysql(&self) -> bool {
+        self.tags().contains(Tags::KingbaseMysql)
+    }
+
+    pub fn is_kingbase_oracle(&self) -> bool {
+        self.tags().contains(Tags::KingbaseOracle)
+    }
+
     /// Returns true only when testing on MSSQL.
     pub fn is_mssql(&self) -> bool {
         self.root.is_mssql()
@@ -355,7 +373,11 @@ impl TestApi {
     }
 
     pub fn normalize_identifier<'a>(&self, identifier: &'a str) -> Cow<'a, str> {
-        if self.lower_cases_table_names() {
+        if self.lower_cases_table_names()
+            || (self.is_kingbase_oracle()
+                && identifier.is_ascii()
+                && !identifier.bytes().any(|b| b.is_ascii_lowercase()))
+        {
             identifier.to_ascii_lowercase().into()
         } else {
             identifier.into()

@@ -25,6 +25,10 @@ use quaint::prelude::Queryable;
 pub use database::FromSource;
 #[cfg(feature = "driver-adapters")]
 pub use database::Js;
+#[cfg(feature = "kingbase-mysql-native")]
+pub use database::KingbaseMysql;
+#[cfg(feature = "kingbase-oracle-native")]
+pub use database::KingbaseOracle;
 pub use error::SqlError;
 
 #[cfg(feature = "mssql-native")]

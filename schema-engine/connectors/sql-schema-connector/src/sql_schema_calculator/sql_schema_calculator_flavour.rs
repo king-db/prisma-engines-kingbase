@@ -1,3 +1,5 @@
+pub(crate) mod kingbase_mysql;
+pub(crate) mod kingbase_oracle;
 mod mssql;
 mod mysql;
 mod postgres;

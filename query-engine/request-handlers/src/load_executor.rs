@@ -43,6 +43,10 @@ pub async fn load(
             }
 
             match datasource.active_provider {
+                #[cfg(feature = "kingbase-mysql-native")]
+                p if KINGBASE_MYSQL.is_provider(p) => native::kingbase_mysql(datasource, &url, features).await,
+                #[cfg(feature = "kingbase-oracle-native")]
+                p if KINGBASE_ORACLE.is_provider(p) => native::kingbase_oracle(datasource, &url, features).await,
                 #[cfg(feature = "sqlite-native")]
                 p if SQLITE.is_provider(p) => native::sqlite(datasource, &url, features).await,
                 #[cfg(feature = "mysql-native")]
@@ -124,6 +128,34 @@ mod native {
         let mysql = Mysql::from_source(source, url, features).await?;
         trace!("Loaded MySQL query connector.");
         Ok(executor_for(mysql, false))
+    }
+
+    #[cfg(feature = "kingbase-mysql-native")]
+    pub(crate) async fn kingbase_mysql(
+        source: &Datasource,
+        url: &str,
+        features: PreviewFeatures,
+    ) -> query_core::Result<Box<dyn QueryExecutor + Send + Sync>> {
+        let connector = KingbaseMysql::from_source(source, url, features).await?;
+        let connection_info = quaint::prelude::ConnectionInfo::from_url(url)
+            .map_err(|err| query_core::CoreError::ConfigurationError(err.to_string()))?;
+        let force_transactions = connection_info.pg_bouncer();
+        trace!("Loaded Kingbase mysql query connector.");
+        Ok(executor_for(connector, force_transactions))
+    }
+
+    #[cfg(feature = "kingbase-oracle-native")]
+    pub(crate) async fn kingbase_oracle(
+        source: &Datasource,
+        url: &str,
+        features: PreviewFeatures,
+    ) -> query_core::Result<Box<dyn QueryExecutor + Send + Sync>> {
+        let connector = KingbaseOracle::from_source(source, url, features).await?;
+        let connection_info = quaint::prelude::ConnectionInfo::from_url(url)
+            .map_err(|err| query_core::CoreError::ConfigurationError(err.to_string()))?;
+        let force_transactions = connection_info.pg_bouncer();
+        trace!("Loaded Kingbase oracle query connector.");
+        Ok(executor_for(connector, force_transactions))
     }
 
     #[cfg(feature = "mssql-native")]

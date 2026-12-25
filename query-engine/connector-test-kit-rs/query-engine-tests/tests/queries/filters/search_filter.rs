@@ -147,6 +147,31 @@ mod search_filter_without_index {
         schema.to_owned()
     }
 
+    #[connector_test(
+        schema(super::search_filter_with_index::schema),
+        capabilities(FullTextSearchWithoutIndex, FullTextIndex)
+    )]
+    async fn search_with_optional_indexes(runner: Runner) -> TestResult<()> {
+        super::create_test_data(&runner).await?;
+
+        assert_eq!(
+            run_query!(
+                &runner,
+                r#"query { findManyTestModel(where: { fieldA: { search: "Chicken" } }) { id } }"#
+            ),
+            r#"{"data":{"findManyTestModel":[{"id":1},{"id":2}]}}"#
+        );
+        assert_eq!(
+            run_query!(
+                &runner,
+                r#"query { findManyTestModel(where: { fieldC: { search: "Chicken" } }) { id } }"#
+            ),
+            r#"{"data":{"findManyTestModel":[{"id":3}]}}"#
+        );
+
+        Ok(())
+    }
+
     #[connector_test]
     async fn search_single_field(runner: Runner) -> TestResult<()> {
         super::search_single_field(runner).await
@@ -182,7 +207,7 @@ mod search_filter_without_index {
 mod search_filter_with_index {
     use indoc::indoc;
 
-    fn schema() -> String {
+    pub(super) fn schema() -> String {
         let schema = indoc! {
             r#"model TestModel {
               #id(id, Int, @id)

@@ -1,3 +1,7 @@
+#[cfg(feature = "kingbase-mysql-native")]
+use crate::connector::KingbaseMysqlUrl;
+#[cfg(feature = "kingbase-oracle-native")]
+use crate::connector::KingbaseOracleUrl;
 use std::future::Future;
 
 use async_trait::async_trait;
@@ -86,7 +90,11 @@ impl Queryable for PooledConnection {
 
 #[doc(hidden)]
 pub enum QuaintManager {
-    #[cfg(feature = "mysql")]
+    #[cfg(feature = "kingbase-oracle-native")]
+    KingbaseOracle { url: KingbaseOracleUrl },
+    #[cfg(feature = "kingbase-mysql-native")]
+    KingbaseMysql { url: KingbaseMysqlUrl },
+    #[cfg(feature = "mysql-native")]
     Mysql { url: MysqlUrl },
 
     #[cfg(feature = "postgresql")]
@@ -109,6 +117,14 @@ impl Manager for QuaintManager {
 
     async fn connect(&self) -> crate::Result<Self::Connection> {
         let conn = match self {
+            #[cfg(feature = "kingbase-oracle-native")]
+            QuaintManager::KingbaseOracle { url } => {
+                Ok(Box::new(connector::KingbaseOracle::new(url.clone()).await?) as Self::Connection)
+            }
+            #[cfg(feature = "kingbase-mysql-native")]
+            QuaintManager::KingbaseMysql { url } => {
+                Ok(Box::new(connector::KingbaseMysql::new(url.clone()).await?) as Self::Connection)
+            }
             #[cfg(feature = "sqlite-native")]
             QuaintManager::Sqlite { url, .. } => {
                 use crate::connector::Sqlite;
@@ -250,5 +266,24 @@ mod tests {
         let pool = Quaint::builder(&conn_string).unwrap().build();
 
         assert_eq!(10, pool.capacity().await as usize);
+    }
+}
+
+#[cfg(all(test, feature = "kingbase-oracle-native"))]
+mod kingbase_oracle_tests {
+    use crate::{connector::Queryable, pooled::Quaint, tests::test_api::kingbase_oracle::CONN_STR};
+
+    #[tokio::test]
+    async fn kingbase_oracle_pool_retains_connection_limit_and_executes_queries() {
+        let mut url = url::Url::parse(CONN_STR.as_str()).unwrap();
+        url.query_pairs_mut().append_pair("connection_limit", "2");
+        let pool = Quaint::builder(url.as_str()).unwrap().build();
+        assert_eq!(pool.capacity().await, 2);
+        let connection = pool.check_out().await.unwrap();
+        let result = connection
+            .query_raw("SELECT CAST(42 AS INTEGER) AS value", &[])
+            .await
+            .unwrap();
+        assert_eq!(result.first().unwrap()[0].as_i32(), Some(42));
     }
 }

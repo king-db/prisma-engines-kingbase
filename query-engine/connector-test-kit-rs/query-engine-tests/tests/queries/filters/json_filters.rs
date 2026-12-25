@@ -126,7 +126,7 @@ mod json_filters {
         Ok(())
     }
 
-    #[connector_test(capabilities(JsonFilteringJsonPath), only(MySql(5.7), MySql(8)))]
+    #[connector_test(capabilities(JsonFilteringJsonPath), only(MySql(5.7), MySql(8), KingbaseMysql))]
     async fn extract_json_path(runner: Runner) -> TestResult<()> {
         create_row(&runner, 1, r#"{ \"a\": { \"b\": \"c\" } }"#, false).await?;
         create_row(&runner, 2, r#"{ \"a\": { \"b\": [1, 2, 3] } }"#, false).await?;
@@ -273,7 +273,7 @@ mod json_filters {
         Ok(())
     }
 
-    #[connector_test(schema(pg_json), only(Postgres))]
+    #[connector_test(schema(pg_json), only(Postgres, KingbaseOracle))]
     async fn array_contains_pg_json(runner: Runner) -> TestResult<()> {
         array_contains_runner(runner).await?;
 
@@ -382,7 +382,7 @@ mod json_filters {
         Ok(())
     }
 
-    #[connector_test(schema(pg_json), only(Postgres))]
+    #[connector_test(schema(pg_json), only(Postgres, KingbaseOracle))]
     async fn array_starts_with_pg_json(runner: Runner) -> TestResult<()> {
         array_starts_with_runner(runner).await?;
 
@@ -489,7 +489,7 @@ mod json_filters {
         Ok(())
     }
 
-    #[connector_test(schema(pg_json), only(Postgres))]
+    #[connector_test(schema(pg_json), only(Postgres, KingbaseOracle))]
     async fn array_ends_with_pg_json(runner: Runner) -> TestResult<()> {
         array_ends_with_runner(runner).await?;
 
@@ -528,7 +528,7 @@ mod json_filters {
         Ok(())
     }
 
-    #[connector_test(schema(pg_json), only(Postgres))]
+    #[connector_test(schema(pg_json), only(Postgres, KingbaseOracle))]
     async fn string_contains_pg_json(runner: Runner) -> TestResult<()> {
         string_contains_runner(runner).await?;
 
@@ -568,7 +568,7 @@ mod json_filters {
         Ok(())
     }
 
-    #[connector_test(schema(pg_json), only(Postgres))]
+    #[connector_test(schema(pg_json), only(Postgres, KingbaseOracle))]
     async fn string_starts_with_pg_json(runner: Runner) -> TestResult<()> {
         string_starts_with_runner(runner).await?;
 
@@ -607,7 +607,7 @@ mod json_filters {
         Ok(())
     }
 
-    #[connector_test(schema(pg_json), only(Postgres))]
+    #[connector_test(schema(pg_json), only(Postgres, KingbaseOracle))]
     async fn string_ends_with_pg_json(runner: Runner) -> TestResult<()> {
         string_ends_with_runner(runner).await?;
 
@@ -666,7 +666,7 @@ mod json_filters {
     }
 
     // CockroachDB does not support JSON comparisons (https://github.com/cockroachdb/cockroach/issues/49144).
-    #[connector_test(schema(pg_json), only(Postgres), exclude(CockroachDb))]
+    #[connector_test(schema(pg_json), only(Postgres, KingbaseOracle), exclude(CockroachDb))]
     async fn gt_gte_pg_json(runner: Runner) -> TestResult<()> {
         gt_gte_runner(runner).await?;
 
@@ -695,7 +695,7 @@ mod json_filters {
     }
 
     // CockroachDB does not support JSON comparisons (https://github.com/cockroachdb/cockroach/issues/49144).
-    #[connector_test(only(Postgres), exclude(CockroachDb))]
+    #[connector_test(only(Postgres, KingbaseOracle), exclude(CockroachDb))]
     async fn gt_gte(runner: Runner) -> TestResult<()> {
         gt_gte_runner(runner).await?;
 
@@ -747,7 +747,7 @@ mod json_filters {
     }
 
     // CockroachDB does not support JSON comparisons (https://github.com/cockroachdb/cockroach/issues/49144).
-    #[connector_test(schema(pg_json), only(Postgres), exclude(CockroachDb))]
+    #[connector_test(schema(pg_json), only(Postgres, KingbaseOracle), exclude(CockroachDb))]
     async fn lt_lte_pg_json(runner: Runner) -> TestResult<()> {
         lt_lte_runner(runner).await?;
 
@@ -755,7 +755,7 @@ mod json_filters {
     }
 
     // CockroachDB does not support JSON comparisons (https://github.com/cockroachdb/cockroach/issues/49144).
-    #[connector_test(only(Postgres), exclude(CockroachDb))]
+    #[connector_test(only(Postgres, KingbaseOracle), exclude(CockroachDb))]
     async fn lt_lte(runner: Runner) -> TestResult<()> {
         lt_lte_runner(runner).await?;
 
@@ -867,7 +867,7 @@ mod json_filters {
     }
 
     // CockroachDB does not support JSON comparisons (https://github.com/cockroachdb/cockroach/issues/49144).
-    #[connector_test(schema(pg_json), only(Postgres), exclude(CockroachDb))]
+    #[connector_test(schema(pg_json), only(Postgres, KingbaseOracle), exclude(CockroachDb))]
     async fn multi_filtering_pg_json(runner: Runner) -> TestResult<()> {
         multi_filtering_runner(runner).await?;
 
@@ -875,7 +875,7 @@ mod json_filters {
     }
 
     // CockroachDB does not support JSON comparisons (https://github.com/cockroachdb/cockroach/issues/49144).
-    #[connector_test(only(Postgres), exclude(CockroachDb))]
+    #[connector_test(only(Postgres, KingbaseOracle), exclude(CockroachDb))]
     async fn multi_filtering(runner: Runner) -> TestResult<()> {
         multi_filtering_runner(runner).await?;
 
@@ -914,6 +914,79 @@ mod json_filters {
         Ok(())
     }
 
+    async fn oracle_root_string_filter(runner: Runner, operation: &str, expected: Vec<i32>) -> TestResult<()> {
+        use serde_json::{json, Value};
+        let values = [
+            json!("foo"),
+            json!("xfoox"),
+            json!("FOO"),
+            json!({"label": "foo"}),
+            json!(["foo"]),
+            json!(true),
+            json!(123),
+            json!(format!("foo{}foo", "汉".repeat(5000))),
+            json!("quote \"foo\" \\ foo"),
+        ];
+        for (index, value) in values.iter().enumerate() {
+            let argument = serde_json::to_string(&serde_json::to_string(value).unwrap()).unwrap();
+            run_query!(
+                &runner,
+                format!(
+                    "mutation {{ createOneTestModel(data: {{ id: {}, json: {argument} }}) {{ id }} }}",
+                    index + 1
+                )
+            );
+        }
+        let filter = format!(r#"json: {{ {operation}: "foo" }}"#);
+        let result: Value = serde_json::from_str(&run_query!(
+            &runner,
+            format!("{{ findManyTestModel(where: {{ {filter} }}, orderBy: {{ id: asc }}) {{ id }} }}")
+        ))
+        .unwrap();
+        let ids = result["data"]["findManyTestModel"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["id"].as_i64().unwrap() as i32)
+            .collect::<Vec<_>>();
+        assert_eq!(ids, expected, "{operation}");
+        let result: Value = serde_json::from_str(&run_query!(
+            &runner,
+            format!("{{ findManyTestModel(where: {{ NOT: {{ {filter} }} }}, orderBy: {{ id: asc }}) {{ id }} }}")
+        ))
+        .unwrap();
+        let ids = result["data"]["findManyTestModel"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["id"].as_i64().unwrap() as i32)
+            .collect::<Vec<_>>();
+        // Prisma JSON string filters also exclude non-string values under NOT.
+        let inverse = values
+            .iter()
+            .enumerate()
+            .filter(|(index, value)| value.is_string() && !expected.contains(&(*index as i32 + 1)))
+            .map(|(index, _)| index as i32 + 1)
+            .collect::<Vec<_>>();
+        assert_eq!(ids, inverse, "NOT {operation}");
+        Ok(())
+    }
+
+    #[connector_test(schema(json_opt), only(KingbaseOracle))]
+    async fn oracle_root_string_contains_matches_scalar_strings(runner: Runner) -> TestResult<()> {
+        oracle_root_string_filter(runner, "string_contains", vec![1, 2, 8, 9]).await
+    }
+
+    #[connector_test(schema(json_opt), only(KingbaseOracle))]
+    async fn oracle_root_string_starts_with_matches_scalar_strings(runner: Runner) -> TestResult<()> {
+        oracle_root_string_filter(runner, "string_starts_with", vec![1, 8]).await
+    }
+
+    #[connector_test(schema(json_opt), only(KingbaseOracle))]
+    async fn oracle_root_string_ends_with_matches_scalar_strings(runner: Runner) -> TestResult<()> {
+        oracle_root_string_filter(runner, "string_ends_with", vec![1, 8, 9]).await
+    }
+
     async fn create_row(runner: &Runner, id: u32, data: &str, nested: bool) -> TestResult<()> {
         let json = if nested {
             format!(r#"{{ \"a\": {{ \"b\": {data} }} }}"#)
@@ -940,8 +1013,12 @@ mod json_filters {
 
     fn json_path(runner: &Runner) -> &'static str {
         match runner.connector_version() {
-            ConnectorVersion::Postgres(_) | ConnectorVersion::CockroachDb(_) => r#"path: ["a", "b"]"#,
-            ConnectorVersion::MySql(_) | ConnectorVersion::Vitess(_) => r#"path: "$.a.b""#,
+            ConnectorVersion::Postgres(_) | ConnectorVersion::CockroachDb(_) | ConnectorVersion::KingbaseOracle(_) => {
+                r#"path: ["a", "b"]"#
+            }
+            ConnectorVersion::MySql(_) | ConnectorVersion::Vitess(_) | ConnectorVersion::KingbaseMysql(_) => {
+                r#"path: "$.a.b""#
+            }
             x => unreachable!("JSON filtering is not supported on {:?}", x),
         }
     }

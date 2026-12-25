@@ -13,6 +13,8 @@ pub fn run_with_tokio<O, F: std::future::Future<Output = O>>(fut: F) -> O {
 
 fn connector_names() -> Vec<(&'static str, &'static str, Tags)> {
     vec![
+        ("kingbase_oracle", "kingbase-oracle-native", Tags::KINGBASE_ORACLE),
+        ("kingbase_mysql", "kingbase-mysql-native", Tags::KINGBASE_MYSQL),
         ("mssql", "mssql", Tags::MSSQL),
         ("mysql5_7", "mysql", Tags::MYSQL5_7),
         ("mysql8", "mysql", Tags::MYSQL8),

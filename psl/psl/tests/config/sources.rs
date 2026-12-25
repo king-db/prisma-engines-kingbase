@@ -992,3 +992,53 @@ fn directurl_should_not_use_prisma_scheme() {
     // make sure other tests that run afterwards are not run in a modified environment
     std::env::remove_var("DIRECT_URL_0005");
 }
+
+#[test]
+fn kingbase_config_accepts_newlines_and_rejects_datasource_preview_features() {
+    for provider in ["kingbase-mysql", "kingbase-oracle"] {
+        let source =
+            format!("datasource db {{\n\n provider = \"{provider}\"\n\n url = \"{provider}://localhost/prisma\"\n\n}}");
+        let config = parse_configuration(&source);
+        assert_eq!(config.datasources[0].active_provider, provider);
+        let invalid = source.replace("\n}", "\n previewFeatures = [\"fullTextIndex\"]\n}");
+        assert!(psl::parse_configuration(&invalid).is_err());
+    }
+}
+
+#[test]
+fn kingbase_relation_mode_and_legacy_referential_integrity_are_parsed() {
+    for provider in ["kingbase-mysql", "kingbase-oracle"] {
+        for property in ["relationMode", "referentialIntegrity"] {
+            for (value, expected) in [
+                ("prisma", RelationMode::Prisma),
+                ("foreignKeys", RelationMode::ForeignKeys),
+            ] {
+                let source = schema(provider, "", &format!("{property} = \"{value}\""));
+                assert_eq!(parse_configuration(&source).relation_mode(), Some(expected));
+            }
+        }
+        let source = schema(provider, "", "");
+        assert_eq!(
+            parse_configuration(&source).relation_mode(),
+            Some(RelationMode::ForeignKeys)
+        );
+    }
+}
+
+#[test]
+fn kingbase_oracle_multischema_is_gated_by_the_v5_preview_feature() {
+    let source = "datasource db {\n provider = \"kingbase-oracle\"\n url = \"kingbase-oracle://localhost/prisma\"\n schemas = [\"one\", \"two\"]\n}";
+    let parsed = psl::validate(source.into());
+    assert_eq!(parsed.diagnostics.errors().len(), 1);
+    assert!(parsed.diagnostics.errors()[0].message().contains("multiSchema"));
+    let source = format!(
+        "{source}\ngenerator client {{\n provider = \"prisma-client-js\"\n previewFeatures = [\"multiSchema\"]\n}}"
+    );
+    let config = parse_configuration(&source);
+    let schemas: Vec<_> = config.datasources[0]
+        .namespaces
+        .iter()
+        .map(|(name, _)| name.as_str())
+        .collect();
+    assert_eq!(schemas, ["one", "two"]);
+}

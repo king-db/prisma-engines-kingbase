@@ -29,6 +29,8 @@ docs = []
 expose-drivers = []
 
 all-native = [
+  "kingbase-oracle-native",
+  "kingbase-mysql-native",
   "postgresql-native",
   "mysql-native",
   "mssql-native",
@@ -36,6 +38,7 @@ all-native = [
 ]
 
 vendored-openssl = [
+  "kingbase-postgres-native-tls?/vendored-openssl",
   "postgres-native-tls/vendored-openssl",
   "mysql_async/vendored-openssl",
 ]
@@ -55,6 +58,18 @@ postgresql-native = [
   "dep:async-tungstenite"
 ]
 postgresql = []
+
+kingbase-oracle = []
+kingbase-oracle-native = [
+  "kingbase-oracle", "native-tls", "bytes", "kingbase-tokio-postgres",
+  "kingbase-postgres-types", "kingbase-postgres-native-tls", "kingbase-bigdecimal", "tokio/time", "bit-vec",
+]
+
+kingbase-mysql = ["mysql"]
+kingbase-mysql-native = [
+  "kingbase-mysql", "native-tls", "bytes", "kingbase-tokio-postgres",
+  "kingbase-postgres-types", "kingbase-postgres-native-tls", "kingbase-bigdecimal", "tokio/time", "bit-vec",
+]
 
 mssql-native = ["mssql", "tiberius", "tokio-util", "tokio/time", "tokio/net"]
 mssql = []
@@ -199,3 +214,28 @@ optional = true
 
 [build-dependencies]
 cfg_aliases = "0.2.1"
+
+[dependencies.kingbase-tokio-postgres]
+package = "tokio-kingbase"
+git = "https://github.com/king-db/rust-kingbase"
+rev = "8df50aa6465d15f0d1007d2a97b9cf5fb724f26f"
+optional = true
+features = ["with-uuid-1", "with-chrono-0_4", "with-serde_json-1", "with-bit-vec-0_6", "with-bigdecimal-0_4"]
+
+[dependencies.kingbase-postgres-types]
+package = "kingbase-types"
+git = "https://github.com/king-db/rust-kingbase"
+rev = "8df50aa6465d15f0d1007d2a97b9cf5fb724f26f"
+optional = true
+features = ["with-uuid-1", "with-chrono-0_4", "with-serde_json-1", "with-bit-vec-0_6", "with-bigdecimal-0_4"]
+
+[dependencies.kingbase-postgres-native-tls]
+package = "kingbase-native-tls"
+git = "https://github.com/king-db/rust-kingbase"
+rev = "8df50aa6465d15f0d1007d2a97b9cf5fb724f26f"
+optional = true
+
+[dependencies.kingbase-bigdecimal]
+package = "bigdecimal"
+version = "0.4"
+optional = true

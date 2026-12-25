@@ -1,6 +1,7 @@
 use crate::{
-    CockroachDbConnectorTag, ConnectorTag, ConnectorVersion, MongoDbConnectorTag, MySqlConnectorTag,
-    PostgresConnectorTag, SqlServerConnectorTag, SqliteConnectorTag, TestResult, VitessConnectorTag,
+    CockroachDbConnectorTag, ConnectorTag, ConnectorVersion, KingbaseMysqlConnectorTag, KingbaseOracleConnectorTag,
+    MongoDbConnectorTag, MySqlConnectorTag, PostgresConnectorTag, SqlServerConnectorTag, SqliteConnectorTag,
+    TestResult, VitessConnectorTag,
 };
 use qe_setup::driver_adapters::DriverAdapter;
 use serde::{Deserialize, Serialize};
@@ -81,6 +82,8 @@ impl TestConfigFromSerde {
             ConnectorVersion::SqlServer(_) => &SqlServerConnectorTag as ConnectorTag,
             ConnectorVersion::Postgres(_) => &PostgresConnectorTag,
             ConnectorVersion::MySql(_) => &MySqlConnectorTag,
+            ConnectorVersion::KingbaseMysql(_) => &KingbaseMysqlConnectorTag,
+            ConnectorVersion::KingbaseOracle(_) => &KingbaseOracleConnectorTag,
             ConnectorVersion::MongoDb(_) => &MongoDbConnectorTag,
             ConnectorVersion::Sqlite(_) => &SqliteConnectorTag,
             ConnectorVersion::CockroachDb(_) => &CockroachDbConnectorTag,
@@ -98,6 +101,8 @@ impl TestConfigFromSerde {
         match self.test_connector().map(|(_, v)| v) {
             Ok(ConnectorVersion::Vitess(None))
             | Ok(ConnectorVersion::MySql(None))
+            | Ok(ConnectorVersion::KingbaseMysql(None))
+            | Ok(ConnectorVersion::KingbaseOracle(None))
             | Ok(ConnectorVersion::SqlServer(None))
             | Ok(ConnectorVersion::MongoDb(None))
             | Ok(ConnectorVersion::CockroachDb(None))
@@ -107,6 +112,8 @@ impl TestConfigFromSerde {
             }
             Ok(ConnectorVersion::Vitess(Some(_)))
             | Ok(ConnectorVersion::MySql(Some(_)))
+            | Ok(ConnectorVersion::KingbaseMysql(Some(_)))
+            | Ok(ConnectorVersion::KingbaseOracle(Some(_)))
             | Ok(ConnectorVersion::SqlServer(Some(_)))
             | Ok(ConnectorVersion::MongoDb(Some(_)))
             | Ok(ConnectorVersion::CockroachDb(Some(_)))
@@ -403,6 +410,8 @@ impl TestConfig {
             ConnectorVersion::SqlServer(_) => &SqlServerConnectorTag as ConnectorTag,
             ConnectorVersion::Postgres(_) => &PostgresConnectorTag,
             ConnectorVersion::MySql(_) => &MySqlConnectorTag,
+            ConnectorVersion::KingbaseMysql(_) => &KingbaseMysqlConnectorTag,
+            ConnectorVersion::KingbaseOracle(_) => &KingbaseOracleConnectorTag,
             ConnectorVersion::MongoDb(_) => &MongoDbConnectorTag,
             ConnectorVersion::Sqlite(_) => &SqliteConnectorTag,
             ConnectorVersion::CockroachDb(_) => &CockroachDbConnectorTag,

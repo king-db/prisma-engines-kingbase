@@ -325,7 +325,12 @@ impl<'tx> WriteOperations for SqlConnectorTransaction<'tx> {
     async fn execute_raw(&mut self, inputs: HashMap<String, PrismaValue>) -> connector::Result<usize> {
         catch(
             &self.connection_info,
-            write::execute_raw(self.inner.as_queryable(), self.features, inputs),
+            write::execute_raw(
+                self.inner.as_queryable(),
+                self.features,
+                inputs,
+                self.connection_info.sql_family(),
+            ),
         )
         .await
     }
@@ -338,7 +343,7 @@ impl<'tx> WriteOperations for SqlConnectorTransaction<'tx> {
     ) -> connector::Result<RawJson> {
         catch(
             &self.connection_info,
-            write::query_raw(self.inner.as_queryable(), inputs),
+            write::query_raw(self.inner.as_queryable(), inputs, self.connection_info.sql_family()),
         )
         .await
     }

@@ -165,15 +165,41 @@ mod max_integer {
     // ```
     #[connector_test(exclude(MongoDb, MySql(5.6), Sqlite("cfd1")))]
     async fn unfitted_int_should_fail(runner: Runner) -> TestResult<()> {
+        let (overflow_max, overflow_min) = if matches!(runner.connector_version(), ConnectorVersion::KingbaseOracle(_))
+        {
+            // Oracle's default Int maps to NUMBER(10, 0), not a 32-bit integer.
+            for (id, value) in [
+                (2, I32_OVERFLOW_MAX),
+                (3, I32_OVERFLOW_MIN),
+                (4, 9_999_999_999_i64),
+                (5, -9_999_999_999_i64),
+            ] {
+                let result = runner
+                    .query(format!(
+                        "mutation {{ createOneTest(data: {{ id: {id}, int: {value} }}) {{ id int }} }}"
+                    ))
+                    .await?;
+                result.assert_success();
+                assert_eq!(
+                    result.to_json_value()["data"]["createOneTest"]["int"],
+                    serde_json::json!(value)
+                );
+            }
+
+            (10_000_000_000_i64, -10_000_000_000_i64)
+        } else {
+            (I32_OVERFLOW_MAX, I32_OVERFLOW_MIN)
+        };
+
         assert_error!(
             runner,
-            format!("mutation {{ createOneTest(data: {{ id: 1, int: {I32_OVERFLOW_MAX} }}) {{ id int }} }}"),
+            format!("mutation {{ createOneTest(data: {{ id: 1, int: {overflow_max} }}) {{ id int }} }}"),
             0
         );
 
         assert_error!(
             runner,
-            format!("mutation {{ createOneTest(data: {{ id: 1, int: {I32_OVERFLOW_MIN} }}) {{ id int }} }}"),
+            format!("mutation {{ createOneTest(data: {{ id: 1, int: {overflow_min} }}) {{ id int }} }}"),
             0
         );
 
@@ -356,8 +382,35 @@ mod max_integer {
         schema.to_owned()
     }
 
-    #[connector_test(schema(overflow_mysql), only(MySql(5.7, 8, "mariadb")))]
+    #[connector_test(schema(overflow_mysql), only(MySql(5.7, 8, "mariadb"), KingbaseMysql))]
     async fn unfitted_int_should_fail_mysql(runner: Runner) -> TestResult<()> {
+        if runner.connector().datamodel_provider() == "kingbase-mysql" {
+            // KES can reject an overflow in the parameter codec or in the
+            // database. Both retain P2020, with KES-specific error wording.
+            for (field, values) in [
+                ("tinyint", [I8_OVERFLOW_MIN, I8_OVERFLOW_MAX]),
+                ("smallint", [I16_OVERFLOW_MIN, I16_OVERFLOW_MAX]),
+                ("mediumint", [I24_OVERFLOW_MIN, I24_OVERFLOW_MAX]),
+                ("int", [I32_OVERFLOW_MIN, I32_OVERFLOW_MAX]),
+                ("year", [1900, 2156]),
+                ("unsigned_tinyint", [-1, U8_OVERFLOW_MAX]),
+                ("unsigned_smallint", [-1, U16_OVERFLOW_MAX]),
+                ("unsigned_mediumint", [-1, U24_OVERFLOW_MAX]),
+                ("unsigned_int", [-1, U32_OVERFLOW_MAX]),
+            ] {
+                for value in values {
+                    assert_error!(
+                        runner,
+                        format!("mutation {{ createOneTest(data: {{ {field}: {value} }}) {{ id }} }}"),
+                        2020,
+                        "Value out of range for the type."
+                    );
+                }
+            }
+            insta::assert_snapshot!(run_query!(&runner, "{ findManyTest { id } }"), @r###"{"data":{"findManyTest":[]}}"###);
+            return Ok(());
+        }
+
         // tinyint
         assert_error!(
             runner,
@@ -488,7 +541,7 @@ mod max_integer {
         Ok(())
     }
 
-    #[connector_test(schema(overflow_mysql), only(MySql))]
+    #[connector_test(schema(overflow_mysql), only(MySql, KingbaseMysql))]
     async fn fitted_int_should_work_mysql(runner: Runner) -> TestResult<()> {
         // tinyint
         insta::assert_snapshot!(
@@ -836,7 +889,7 @@ mod float_serialization_issues {
                 // Succeeds because the JSON protocol lifts some limitation of the GraphQL parser.
                 insta::assert_snapshot!(
                   res.to_string(),
-                  @r###"{"data":{"createOneTest":{"id":1,"float":1e20}}}"###
+                  @r###"{"data":{"createOneTest":{"id":1,"float":1e+20}}}"###
                 );
             }
         }

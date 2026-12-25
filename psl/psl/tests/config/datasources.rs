@@ -302,3 +302,83 @@ fn parse_direct_url_should_work() {
 
     assert_eq!("DIRECT_DATABASE_URL", result);
 }
+
+#[test]
+fn kingbase_missing_native_type_still_allows_config_parsing() {
+    for provider in [crate::Provider::KingbaseMysql, crate::Provider::KingbaseOracle] {
+        let source = crate::with_header("model Item {\n id Int @id\n value Int @test.\n}", provider, &[]);
+        parse_configuration(&source);
+    }
+}
+
+#[test]
+fn kingbase_datasource_serialization_preserves_provider_and_url() {
+    for provider in ["kingbase-mysql", "kingbase-oracle"] {
+        let source =
+            format!("datasource db {{\n provider = \"{provider}\"\n url = \"{provider}://localhost/prisma\"\n}}");
+        let expected = formatdoc! {r#"
+            [
+              {{
+                "name": "db",
+                "provider": "{provider}",
+                "activeProvider": "{provider}",
+                "url": {{
+                  "fromEnvVar": null,
+                  "value": "{provider}://localhost/prisma"
+                }},
+                "schemas": [],
+                "sourceFilePath": "schema.prisma"
+              }}
+            ]"#};
+        assert_eq!(render_datasources(&source), expected);
+    }
+}
+
+#[test]
+fn kingbase_datasource_rejects_unknown_properties() {
+    for provider in ["kingbase-mysql", "kingbase-oracle"] {
+        let source = schema(provider, "", "unknownProperty = true");
+        let errors = psl::parse_configuration(&source).unwrap_err();
+        assert_eq!(errors.errors().len(), 1);
+        assert_eq!(errors.errors()[0].message(), "Property not known: \"unknownProperty\".");
+    }
+}
+
+#[test]
+fn kingbase_env_urls_are_loaded_with_the_mode_specific_protocol() {
+    for provider in ["kingbase-mysql", "kingbase-oracle"] {
+        let source = format!("datasource db {{\n provider = \"{provider}\"\n url = env(\"KES_PSL_URL\")\n}}");
+        let config = parse_configuration(&source);
+        let url = format!("{provider}://localhost/prisma");
+        let loaded = config.datasources[0]
+            .load_url(|name| {
+                assert_eq!(name, "KES_PSL_URL");
+                Some(url.clone())
+            })
+            .unwrap();
+        assert_eq!(loaded, url);
+    }
+}
+
+#[test]
+fn kingbase_direct_and_shadow_urls_remain_supported_in_v5() {
+    for provider in ["kingbase-mysql", "kingbase-oracle"] {
+        let source = schema(
+            provider,
+            "",
+            &format!(
+                "directUrl = \"{provider}://localhost/direct\"\nshadowDatabaseUrl = \"{provider}://localhost/shadow\""
+            ),
+        );
+        let config = parse_configuration(&source);
+        let datasource = &config.datasources[0];
+        assert_eq!(
+            datasource.load_direct_url(|_| None).unwrap(),
+            format!("{provider}://localhost/direct")
+        );
+        assert_eq!(
+            datasource.load_shadow_database_url().unwrap(),
+            Some(format!("{provider}://localhost/shadow"))
+        );
+    }
+}

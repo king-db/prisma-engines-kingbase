@@ -1,5 +1,5 @@
-name: Build and publish @prisma/prisma-schema-wasm
-run-name: npm - release @prisma/prisma-schema-wasm@${{ github.event.inputs.enginesWrapperVersion }} from ${{ github.event.inputs.enginesHash }} on ${{ github.event.inputs.npmDistTag }}
+name: Build and publish @prisma-kb/prisma-schema-wasm
+run-name: npm - release @prisma-kb/prisma-schema-wasm@${{ github.event.inputs.enginesWrapperVersion }} from ${{ github.event.inputs.enginesHash }} on ${{ github.event.inputs.npmDistTag }}
 
 concurrency: publish-prisma-schema-wasm
 
@@ -9,18 +9,18 @@ on:
     inputs:
       enginesWrapperVersion:
         required: true
-        description: 'New @prisma/prisma-schema-wasm package version'
+        description: 'New @prisma-kb/prisma-schema-wasm package version'
       enginesHash:
         required: true
         description: 'prisma-engines commit to build'
       npmDistTag:
         required: true
-        default: 'latest'
+        default: 'legacy5'
         description: 'npm dist-tag (e.g. latest or integration)'
 
 jobs:
   build:
-    name: Build and publish @prisma/prisma-schema-wasm
+    name: Build and publish @prisma-kb/prisma-schema-wasm
     runs-on: ubuntu-latest
     steps:
       - name: Print input
@@ -46,7 +46,7 @@ jobs:
       - name: Set up NPM token for publishing later
         run: echo "//registry.npmjs.org/:_authToken=${{ secrets.NPM_TOKEN }}" > ~/.npmrc
 
-      - name: Publish @prisma/prisma-schema-wasm
+      - name: Publish @prisma-kb/prisma-schema-wasm
         run: npm publish --access public --tag ${{ github.event.inputs.npmDistTag }}
         working-directory: target/prisma-schema-wasm
       #
@@ -59,7 +59,7 @@ jobs:
         if: ${{ failure() }}
         uses: rtCamp/action-slack-notify@v2.3.0
         env:
-          SLACK_TITLE: 'Building and publishing @prisma/prisma-schema-wasm failed :x:'
+          SLACK_TITLE: 'Building and publishing @prisma-kb/prisma-schema-wasm failed :x:'
           SLACK_COLOR: '#FF0000'
           SLACK_CHANNEL: feed-prisma-schema-wasm-publish-failures
           SLACK_WEBHOOK: ${{ secrets.SLACK_WEBHOOK_WASM_FAILING }}

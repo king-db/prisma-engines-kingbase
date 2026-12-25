@@ -323,7 +323,7 @@ where
     async fn execute_raw(&mut self, inputs: HashMap<String, PrismaValue>) -> connector::Result<usize> {
         catch(
             &self.connection_info,
-            write::execute_raw(&self.inner, self.features, inputs),
+            write::execute_raw(&self.inner, self.features, inputs, self.connection_info.sql_family()),
         )
         .await
     }
@@ -334,6 +334,10 @@ where
         inputs: HashMap<String, PrismaValue>,
         _query_type: Option<String>,
     ) -> connector::Result<RawJson> {
-        catch(&self.connection_info, write::query_raw(&self.inner, inputs)).await
+        catch(
+            &self.connection_info,
+            write::query_raw(&self.inner, inputs, self.connection_info.sql_family()),
+        )
+        .await
     }
 }

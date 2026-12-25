@@ -36,6 +36,7 @@ pub(crate) struct DatamodelCalculatorContext<'a> {
 impl<'a> DatamodelCalculatorContext<'a> {
     pub(crate) fn new(ctx: &'a IntrospectionContext, sql_schema: &'a sql::SqlSchema, search_path: &'a str) -> Self {
         let flavour: Box<dyn IntrospectionFlavour> = match ctx.sql_family() {
+            SqlFamily::KingbaseOracle => Box::new(flavour::KingbaseOracleIntrospectionFlavour),
             SqlFamily::Postgres => Box::new(flavour::PostgresIntrospectionFlavour),
             SqlFamily::Mysql => Box::new(flavour::MysqlIntrospectionFlavour),
             SqlFamily::Sqlite => Box::new(flavour::SqliteIntrospectionFlavour),

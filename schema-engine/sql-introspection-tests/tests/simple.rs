@@ -104,9 +104,31 @@ source .test_database_urls/mysql_5_6
 
         if provider == "file" {
             "sqlite"
+        } else if provider == "kingbase" {
+            "kingbase-mysql"
         } else {
             provider
         }
+    };
+
+    let kes_database_url = match provider {
+        "kingbase-mysql" => Some(
+            tok(test_setup::kingbase_mysql::create_kingbase_mysql_database(
+                &database_url,
+                test_function_name,
+            ))
+            .unwrap()
+            .1,
+        ),
+        "kingbase-oracle" => Some(
+            tok(test_setup::kingbase_oracle::create_kingbase_oracle_database(
+                &database_url,
+                test_function_name,
+            ))
+            .unwrap()
+            .1,
+        ),
+        _ => None,
     };
 
     match provider {
@@ -122,7 +144,9 @@ source .test_database_urls/mysql_5_6
         _ => (),
     }
 
-    let database_url = if provider == "sqlserver" {
+    let database_url = if let Some(url) = kes_database_url {
+        url
+    } else if provider == "sqlserver" {
         let mut jdbc: JdbcString = format!("jdbc:{database_url}").parse().unwrap();
 
         jdbc.properties_mut()
@@ -146,6 +170,16 @@ source .test_database_urls/mysql_5_6
     };
 
     let mut api = match provider {
+        "kingbase-mysql" => {
+            let mut api = SqlSchemaConnector::new_kingbase_mysql();
+            api.set_params(params).unwrap();
+            api
+        }
+        "kingbase-oracle" => {
+            let mut api = SqlSchemaConnector::new_kingbase_oracle();
+            api.set_params(params).unwrap();
+            api
+        }
         "cockroachdb" => {
             let mut api = SqlSchemaConnector::new_cockroach();
             api.set_params(params).unwrap();

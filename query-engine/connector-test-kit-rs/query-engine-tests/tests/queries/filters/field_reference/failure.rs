@@ -251,7 +251,7 @@ mod failure {
 
     /// Json alphanumeric filters don't allow referencing other columns for now because
     /// we can't make it work both for MySQL and MariaDB without making MariaDB its own connector.
-    #[connector_test(schema(schemas::json), only(MySql(5.7, 8, "mariadb")))]
+    #[connector_test(schema(schemas::json), only(MySql(5.7, 8, "mariadb"), KingbaseMysql))]
     async fn alphanumeric_json_filter_fails(runner: Runner) -> TestResult<()> {
         let res = match runner.protocol() {
             EngineProtocol::Graphql => runner.query(r#"query { findManyTestModel(where: { json: { gt: { _ref: "json", _container: "TestModel" } } }) { id }}"#).await?,

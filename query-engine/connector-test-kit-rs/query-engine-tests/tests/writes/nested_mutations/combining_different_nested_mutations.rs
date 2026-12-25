@@ -104,7 +104,8 @@ mod many_nested_muts {
     }
 
     // "A create followed by a set" should "work"
-    #[relation_link_test(on_parent = "ToMany", on_child = "ToMany")]
+    // Unordered query results do not guarantee the order expected by these snapshots.
+    #[relation_link_test(on_parent = "ToMany", on_child = "ToMany", exclude(KingbaseOracle))]
     async fn create_then_set(runner: &Runner, _t: &DatamodelWithParams) -> TestResult<()> {
         insta::assert_snapshot!(
           run_query!(runner, r#"mutation {
@@ -198,7 +199,8 @@ mod many_nested_muts {
     }
 
     // "A create followed by a disconnect" should "work"
-    #[relation_link_test(on_parent = "ToMany", on_child = "ToMany")]
+    // Unordered query results do not guarantee the order expected by these snapshots.
+    #[relation_link_test(on_parent = "ToMany", on_child = "ToMany", exclude(KingbaseOracle))]
     async fn create_then_disconnect(runner: &Runner, _t: &DatamodelWithParams) -> TestResult<()> {
         insta::assert_snapshot!(
           run_query!(runner, r#"mutation {

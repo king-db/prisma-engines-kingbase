@@ -14,9 +14,12 @@ mod reformat;
 mod types;
 
 #[allow(dead_code)]
+#[derive(Clone, Copy)]
 pub enum Provider {
     Postgres,
     Mysql,
+    KingbaseMysql,
+    KingbaseOracle,
     Sqlite,
     SqlServer,
     Mongo,
@@ -29,6 +32,8 @@ fn with_header(dm: &str, provider: Provider, preview_features: &[&str]) -> Strin
         Provider::Postgres => ("postgres", "postgresql"),
         Provider::Sqlite => ("sqlite", "file"),
         Provider::Mysql => ("mysql", "mysql"),
+        Provider::KingbaseMysql => ("kingbase-mysql", "kingbase-mysql"),
+        Provider::KingbaseOracle => ("kingbase-oracle", "kingbase-oracle"),
         Provider::SqlServer => ("sqlserver", "sqlserver"),
         Provider::Cockroach => ("cockroachdb", "cockroachdb"),
     };
@@ -52,7 +57,7 @@ fn with_header(dm: &str, provider: Provider, preview_features: &[&str]) -> Strin
           provider = "{}"
           url = "{}://..."
         }}
-        
+
         generator client {{
           provider = "prisma-client-js"
           {}

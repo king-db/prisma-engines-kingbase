@@ -4,6 +4,8 @@ fn main() {
     cfg_aliases! {
         native: {
             any(
+                feature = "kingbase-mysql-native",
+                feature = "kingbase-oracle-native",
                 feature = "mongodb",
                 feature = "mssql-native",
                 feature = "mysql-native",

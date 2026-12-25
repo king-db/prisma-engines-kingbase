@@ -8,6 +8,10 @@ postgresql = ["relation_joins", "quaint/postgresql", "psl/postgresql"]
 postgresql-native = ["postgresql", "quaint/postgresql-native", "quaint/pooled"]
 mysql = ["relation_joins", "quaint/mysql", "psl/mysql"]
 mysql-native = ["mysql", "quaint/mysql-native", "quaint/pooled"]
+kingbase-mysql = ["relation_joins", "quaint/kingbase-mysql", "psl/kingbase-mysql"]
+kingbase-mysql-native = ["kingbase-mysql", "quaint/kingbase-mysql-native", "quaint/pooled"]
+kingbase-oracle = ["relation_joins", "quaint/kingbase-oracle", "psl/kingbase-oracle"]
+kingbase-oracle-native = ["kingbase-oracle", "quaint/kingbase-oracle-native", "quaint/pooled"]
 sqlite = ["quaint/sqlite", "psl/sqlite"]
 sqlite-native = ["sqlite", "quaint/sqlite-native", "quaint/pooled"]
 mssql = ["quaint/mssql"]
@@ -20,6 +24,8 @@ cockroachdb-native = [
 ]
 vendored-openssl = ["quaint/vendored-openssl"]
 all-native = [
+    "kingbase-mysql-native",
+    "kingbase-oracle-native",
     "sqlite-native",
     "mysql-native",
     "postgresql-native",

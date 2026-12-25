@@ -1,0 +1,10 @@
+datasource db {
+  provider = "kingbase-mysql" // "mysql" | "sqlite" ...
+  url      = "kingbase-mysql://localhost/prisma"
+  relationMode = "prisma" /* = on or set to "foreignKeys" to turn off emulation */
+}
+
+generator js {
+  provider = "prisma-client-js" // optional
+  previewFeatures = ["referentialIntegrity"] /* [] */
+}

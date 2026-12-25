@@ -10,6 +10,10 @@ pub(crate) enum Provider {
 
     #[serde(rename = "mysql")]
     Mysql,
+    #[serde(rename = "kingbase-mysql")]
+    KingbaseMysql,
+    #[serde(rename = "kingbase-oracle")]
+    KingbaseOracle,
 
     #[serde(rename = "sqlite")]
     Sqlite,
@@ -30,6 +34,10 @@ impl TryFrom<&str> for Provider {
     fn try_from(provider: &str) -> Result<Self, Self::Error> {
         if POSTGRES.is_provider(provider) {
             Ok(Provider::Postgres)
+        } else if KINGBASE_MYSQL.is_provider(provider) {
+            Ok(Provider::KingbaseMysql)
+        } else if KINGBASE_ORACLE.is_provider(provider) {
+            Ok(Provider::KingbaseOracle)
         } else if MYSQL.is_provider(provider) {
             Ok(Provider::Mysql)
         } else if SQLITE.is_provider(provider) {

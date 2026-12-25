@@ -53,7 +53,9 @@ async fn a_simple_table_with_gql_types(api: &mut TestApi) -> TestResult {
         })
         .await?;
 
-    let float_native = if api.sql_family().is_mssql() {
+    let float_native = if api.sql_family().is_kingbase_oracle() {
+        "@db.BinaryFloat"
+    } else if api.sql_family().is_mssql() {
         "@db.Real"
     } else if api.sql_family().is_mysql() {
         "@db.Float"
@@ -68,7 +70,9 @@ async fn a_simple_table_with_gql_types(api: &mut TestApi) -> TestResult {
         ""
     };
 
-    let text_native = if api.sql_family().is_mssql() || api.sql_family().is_mysql() {
+    let text_native = if api.sql_family().is_kingbase_oracle() {
+        "@db.Clob"
+    } else if api.sql_family().is_mssql() || api.sql_family().is_mysql() {
         "@db.Text"
     } else {
         ""
@@ -275,7 +279,9 @@ async fn a_table_with_default_values(api: &mut TestApi) -> TestResult {
     } else {
         ""
     };
-    let float_string = if api.sql_family().is_mysql() {
+    let float_string = if api.sql_family().is_kingbase_oracle() {
+        "@db.BinaryFloat"
+    } else if api.sql_family().is_mysql() {
         "@db.Float"
     } else if api.sql_family().is_mssql() {
         "@db.Real"
@@ -419,7 +425,9 @@ async fn default_values(api: &mut TestApi) -> TestResult {
     } else {
         ""
     };
-    let varchar_native = if api.sql_family().is_sqlite() {
+    let varchar_native = if api.sql_family().is_kingbase_oracle() {
+        "@db.VarChar2(5)"
+    } else if api.sql_family().is_sqlite() {
         ""
     } else if api.is_cockroach() {
         "@db.String(5)"
@@ -427,7 +435,9 @@ async fn default_values(api: &mut TestApi) -> TestResult {
         "@db.VarChar(5)"
     };
 
-    let float_native = if api.sql_family().is_mssql() {
+    let float_native = if api.sql_family().is_kingbase_oracle() {
+        "@db.BinaryFloat"
+    } else if api.sql_family().is_mssql() {
         "@db.Real"
     } else if api.sql_family().is_mysql() {
         "@db.Float"
@@ -592,6 +602,7 @@ async fn a_table_with_an_index_that_contains_expressions_should_be_ignored(api: 
 // MySQL doesn't have partial indices.
 #[test_connector(exclude(Mysql, CockroachDb))]
 async fn a_table_with_partial_indexes_should_ignore_them(api: &mut TestApi) -> TestResult {
+    let is_kingbase = api.tags().intersects(Tags::KingbaseMysql | Tags::KingbaseOracle);
     api.barrel()
         .execute(move |migration| {
             migration.create_table("pages", move |t| {
@@ -600,12 +611,27 @@ async fn a_table_with_partial_indexes_should_ignore_them(api: &mut TestApi) -> T
                 t.add_column("latest", types::integer().nullable(false));
                 t.add_column("other", types::integer().nullable(false));
                 t.add_index("full", types::index(vec!["other"]).unique(true));
-                t.add_partial_index("partial", types::index(vec!["staticId"]).unique(true), "latest = 1");
+                if !is_kingbase {
+                    t.add_partial_index("partial", types::index(vec!["staticId"]).unique(true), "latest = 1");
+                }
 
                 t.add_constraint("pages_pkey", types::primary_constraint(vec!["id"]));
             });
         })
         .await?;
+
+    // Barrel's MySQL backend rejects partial indexes, and its Oracle backend
+    // has no partial-index hook. Use native DDL to test v5's introspection filter.
+    if is_kingbase {
+        let quote = if api.sql_family().is_kingbase_oracle() {
+            '"'
+        } else {
+            '`'
+        };
+        api.raw_cmd(&format!(
+            "CREATE UNIQUE INDEX {quote}partial{quote} ON {quote}pages{quote} ({quote}staticId{quote}) WHERE {quote}latest{quote} = 1"
+        )).await;
+    }
 
     let dm = indoc! {
         r#"
@@ -674,7 +700,9 @@ async fn negative_default_values_should_work(api: &mut TestApi) -> TestResult {
         })
         .await?;
 
-    let float_native = if api.sql_family().is_mysql() {
+    let float_native = if api.sql_family().is_kingbase_oracle() {
+        "@db.BinaryFloat"
+    } else if api.sql_family().is_mysql() {
         "@db.Float"
     } else if api.sql_family().is_mssql() {
         "@db.Real"

@@ -134,7 +134,7 @@ mod interactive_tx {
     }
 
     // Syntax for raw varies too much for a generic test, use postgres for basic testing.
-    #[connector_test(only(Postgres))]
+    #[connector_test(only(Postgres, KingbaseOracle))]
     async fn raw_queries(mut runner: Runner) -> TestResult<()> {
         // Tx expires after five second.
         let tx_id = runner.start_tx(5000, 5000, None).await?;
@@ -145,20 +145,34 @@ mod interactive_tx {
           @r###"{"data":{"executeRaw":1}}"###
         );
 
-        insta::assert_snapshot!(
-          run_query!(&runner, fmt_query_raw("SELECT * FROM \"TestModel\"", vec![])),
-          @r###"{"data":{"queryRaw":{"columns":["id","field"],"types":["int","string"],"rows":[[1,"Test"]]}}}"###
-        );
+        if matches!(runner.connector_version(), ConnectorVersion::KingbaseOracle(_)) {
+            insta::assert_snapshot!(
+                run_query!(&runner, fmt_query_raw("SELECT * FROM \"TestModel\"", vec![])),
+                @r###"{"data":{"queryRaw":{"columns":["id","field"],"types":["decimal","string"],"rows":[["1","Test"]]}}}"###
+            );
+        } else {
+            insta::assert_snapshot!(
+              run_query!(&runner, fmt_query_raw("SELECT * FROM \"TestModel\"", vec![])),
+              @r###"{"data":{"queryRaw":{"columns":["id","field"],"types":["int","string"],"rows":[[1,"Test"]]}}}"###
+            );
+        }
 
         let res = runner.commit_tx(tx_id.clone()).await?;
         assert!(res.is_ok());
         runner.clear_active_tx();
 
         // Data still there after commit.
-        insta::assert_snapshot!(
-          run_query!(&runner, fmt_query_raw("SELECT * FROM \"TestModel\"", vec![])),
-          @r###"{"data":{"queryRaw":{"columns":["id","field"],"types":["int","string"],"rows":[[1,"Test"]]}}}"###
-        );
+        if matches!(runner.connector_version(), ConnectorVersion::KingbaseOracle(_)) {
+            insta::assert_snapshot!(
+                run_query!(&runner, fmt_query_raw("SELECT * FROM \"TestModel\"", vec![])),
+                @r###"{"data":{"queryRaw":{"columns":["id","field"],"types":["decimal","string"],"rows":[["1","Test"]]}}}"###
+            );
+        } else {
+            insta::assert_snapshot!(
+              run_query!(&runner, fmt_query_raw("SELECT * FROM \"TestModel\"", vec![])),
+              @r###"{"data":{"queryRaw":{"columns":["id","field"],"types":["int","string"],"rows":[[1,"Test"]]}}}"###
+            );
+        }
 
         Ok(())
     }
@@ -252,7 +266,7 @@ mod interactive_tx {
           &runner,
           "query { findManyTestModel { id }}",
           // Postgres and Mongo abort transactions, data is lost.
-          Postgres(_) | MongoDb(_) | CockroachDb(_) => vec![r#"{"data":{"findManyTestModel":[]}}"#],
+          Postgres(_) | MongoDb(_) | CockroachDb(_) | KingbaseMysql(_) | KingbaseOracle(_) => vec![r#"{"data":{"findManyTestModel":[]}}"#],
           // Partial data still there because a batch will not be auto-rolled back by other connectors.
           _ => vec![r#"{"data":{"findManyTestModel":[{"id":1},{"id":2}]}}"#]
         );
@@ -374,7 +388,7 @@ mod interactive_tx {
         Ok(())
     }
 
-    #[connector_test(only(Postgres))]
+    #[connector_test(only(Postgres, KingbaseOracle))]
     async fn write_conflict(mut runner: Runner) -> TestResult<()> {
         // create row
         insta::assert_snapshot!(

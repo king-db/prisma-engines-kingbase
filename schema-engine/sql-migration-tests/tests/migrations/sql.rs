@@ -172,7 +172,7 @@ fn enum_value_with_database_names_must_work(api: TestApi) {
         .send()
         .assert_green();
 
-    if api.is_mysql() {
+    if api.is_mysql() || api.is_kingbase_mysql() {
         api.assert_schema()
             .assert_enum(&api.normalize_identifier("Cat_mood"), |enm| {
                 enm.assert_values(&["ANGRY", "hongry"])
@@ -194,7 +194,7 @@ fn enum_value_with_database_names_must_work(api: TestApi) {
         }
     "#;
 
-    if api.is_mysql() {
+    if api.is_mysql() || api.is_kingbase_mysql() {
         api.schema_push_w_datasource(dm).force(true).send().assert_warnings(&["The values [hongry] on the enum `Cat_mood` will be removed. If these variants are still used in the database, this will fail.".into()]);
 
         api.assert_schema()

@@ -4,6 +4,8 @@
 //! This crate contains constants and utilities that are useful for writing tests across the
 //! engines.
 
+pub mod kingbase_mysql;
+pub mod kingbase_oracle;
 pub mod mssql;
 pub mod mysql;
 pub mod postgres;

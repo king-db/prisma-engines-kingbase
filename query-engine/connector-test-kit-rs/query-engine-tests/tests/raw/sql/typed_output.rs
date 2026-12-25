@@ -155,7 +155,7 @@ mod typed_output {
         schema.to_owned()
     }
 
-    #[connector_test(schema(schema_mysql), only(MySql(5.7), MySql(8)))]
+    #[connector_test(schema(schema_mysql), only(MySql(5.7), MySql(8), KingbaseMysql))]
     async fn all_scalars_mysql(runner: Runner) -> TestResult<()> {
         create_row(
             &runner,
@@ -175,9 +175,9 @@ mod typed_output {
         .await?;
         create_row(&runner, r#"{ id: 2 }"#).await?;
 
-        insta::assert_snapshot!(
-          run_query_pretty!(&runner, fmt_query_raw(r#"SELECT * FROM TestModel;"#, vec![])),
-          @r###"
+        let result = run_query_json!(&runner, fmt_query_raw(r#"SELECT * FROM TestModel;"#, vec![]));
+        let mut expected: serde_json::Value = serde_json::from_str(
+            r###"
         {
           "data": {
             "queryRaw": {
@@ -236,12 +236,24 @@ mod typed_output {
             }
           }
         }
-        "###
-        );
+        "###,
+        )
+        .unwrap();
+        if matches!(runner.connector_version(), ConnectorVersion::KingbaseMysql(_)) {
+            // KES exposes its Boolean column as BOOL instead of MySQL's integer alias.
+            expected["data"]["queryRaw"]["types"][6] = serde_json::json!("bool");
+            expected["data"]["queryRaw"]["rows"][0][6] = serde_json::json!(true);
+        }
+        assert_eq!(result, expected);
 
-        insta::assert_snapshot!(
-          run_query!(&runner, fmt_query_raw(r#"SELECT 1 + 1;"#, vec![])),
-          @r###"{"data":{"queryRaw":{"columns":["1 + 1"],"types":["bigint"],"rows":[["2"]]}}}"###
+        let result = run_query_json!(&runner, fmt_query_raw(r#"SELECT 1 + 1;"#, vec![]));
+        let column = match runner.connector_version() {
+            ConnectorVersion::KingbaseMysql(_) => "?column?",
+            _ => "1 + 1",
+        };
+        assert_eq!(
+            result,
+            serde_json::json!({"data":{"queryRaw":{"columns":[column],"types":["bigint"],"rows":[["2"]]}}})
         );
 
         Ok(())

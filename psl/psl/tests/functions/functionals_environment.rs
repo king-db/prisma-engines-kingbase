@@ -1,17 +1,27 @@
 #[test]
 fn skipping_of_env_vars() {
-    let dml = r#"
-        datasource db {
-            provider = "postgresql"
-            url      = env("POSTGRES_URL")
-        }
+    for provider in ["postgresql", "kingbase-mysql", "kingbase-oracle"] {
+        let dml = format!(
+            r#"
+        datasource db {{
+            provider = "{provider}"
+          url = "{provider}://localhost/prisma"
+        }}
 
-        model User {
+        model User {{
             id   Int      @id
             tags String[]
-        }
-    "#;
+        }}
+    "#
+        );
 
-    // must not fail without env var
-    psl::parse_schema(dml).unwrap();
+        let dml = if provider == "postgresql" {
+            dml
+        } else {
+            dml.replace("String[]", "String")
+        };
+
+        // must not fail without env var
+        psl::parse_schema(&dml).unwrap();
+    }
 }

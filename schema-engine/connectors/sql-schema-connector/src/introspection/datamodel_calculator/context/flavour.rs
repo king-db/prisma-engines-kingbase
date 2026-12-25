@@ -1,4 +1,7 @@
 mod mysql;
+
+pub(super) struct KingbaseOracleIntrospectionFlavour;
+impl IntrospectionFlavour for KingbaseOracleIntrospectionFlavour {}
 mod postgresql;
 mod sqlite;
 mod sqlserver;

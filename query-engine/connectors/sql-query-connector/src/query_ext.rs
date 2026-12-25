@@ -17,6 +17,8 @@ use tracing::{info_span, Span};
 use tracing_futures::Instrument;
 use tracing_opentelemetry::OpenTelemetrySpanExt;
 
+pub(crate) type RawParameterConverter = fn(PrismaValue) -> Value<'static>;
+
 #[async_trait]
 impl<Q: Queryable + ?Sized> QueryExt for Q {
     async fn filter(
@@ -54,11 +56,12 @@ impl<Q: Queryable + ?Sized> QueryExt for Q {
     async fn raw_json<'a>(
         &'a self,
         mut inputs: HashMap<String, PrismaValue>,
+        convert: RawParameterConverter,
     ) -> std::result::Result<RawJson, crate::error::RawError> {
         // Unwrapping query & params is safe since it's already passed the query parsing stage
         let query = inputs.remove("query").unwrap().into_string().unwrap();
         let params = inputs.remove("parameters").unwrap().into_list().unwrap();
-        let params = params.into_iter().map(convert_lossy).collect_vec();
+        let params = params.into_iter().map(convert).collect_vec();
         let result_set = AssertUnwindSafe(self.query_raw_typed(&query, &params))
             .catch_unwind()
             .await??;
@@ -71,11 +74,12 @@ impl<Q: Queryable + ?Sized> QueryExt for Q {
         &'a self,
         mut inputs: HashMap<String, PrismaValue>,
         _features: psl::PreviewFeatures,
+        convert: RawParameterConverter,
     ) -> std::result::Result<usize, crate::error::RawError> {
         // Unwrapping query & params is safe since it's already passed the query parsing stage
         let query = inputs.remove("query").unwrap().into_string().unwrap();
         let params = inputs.remove("parameters").unwrap().into_list().unwrap();
-        let params = params.into_iter().map(convert_lossy).collect_vec();
+        let params = params.into_iter().map(convert).collect_vec();
         let changes = AssertUnwindSafe(self.execute_raw_typed(&query, &params))
             .catch_unwind()
             .await??;
@@ -175,6 +179,7 @@ pub(crate) trait QueryExt {
     async fn raw_json<'a>(
         &'a self,
         mut inputs: HashMap<String, PrismaValue>,
+        convert: RawParameterConverter,
     ) -> std::result::Result<RawJson, crate::error::RawError>;
 
     /// Execute a singular SQL query in the database, returning the number of
@@ -183,6 +188,7 @@ pub(crate) trait QueryExt {
         &'a self,
         mut inputs: HashMap<String, PrismaValue>,
         _features: psl::PreviewFeatures,
+        convert: RawParameterConverter,
     ) -> std::result::Result<usize, crate::error::RawError>;
 
     /// Select one row from the database.

@@ -384,7 +384,8 @@ mod update_inside_update {
     // ----------------------------------
 
     // "A PM to CM relation relation" should "work"
-    #[relation_link_test(on_parent = "ToMany", on_child = "ToMany")]
+    // Unordered query results do not guarantee the order expected by these snapshots.
+    #[relation_link_test(on_parent = "ToMany", on_child = "ToMany", exclude(KingbaseOracle))]
     async fn pm_cm_should_work(runner: &Runner, t: &DatamodelWithParams) -> TestResult<()> {
         let res = run_query_json!(
             runner,

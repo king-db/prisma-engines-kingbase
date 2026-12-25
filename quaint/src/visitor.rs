@@ -1208,3 +1208,13 @@ pub trait Visitor<'a> {
         self.surround_with("/* ", " */", |ref mut s| s.write(comment))
     }
 }
+
+#[cfg(feature = "kingbase-mysql")]
+mod kingbase_mysql;
+#[cfg(feature = "kingbase-mysql")]
+pub use kingbase_mysql::KingbaseMysql;
+
+#[cfg(feature = "kingbase-oracle")]
+mod kingbase_oracle;
+#[cfg(feature = "kingbase-oracle")]
+pub use kingbase_oracle::KingbaseOracle;

@@ -26,7 +26,8 @@ mod compound_fks {
     }
 
     // "A One to Many relation with mixed requiredness" should "be writable and readable"
-    #[connector_test(exclude(MySql(5.6), MongoDb))]
+    // Non-strict KES MySQL fills an omitted required integer with 0 instead of rejecting it.
+    #[connector_test(exclude(MySql(5.6), MongoDb, KingbaseMysql))]
     async fn one2m_mix_required_writable_readable(runner: Runner) -> TestResult<()> {
         use query_tests_setup::{ConnectorVersion, VitessVersion::*};
 

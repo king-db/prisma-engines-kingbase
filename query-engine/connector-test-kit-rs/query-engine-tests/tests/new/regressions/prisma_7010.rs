@@ -41,6 +41,25 @@ mod special_id_values {
         prisma.to_string()
     }
 
+    // KES R3 supports UUID() defaults, but does not implement MySQL UUID_TO_BIN().
+    fn schema_string_ids() -> String {
+        indoc! {r#"
+        model StrTest {
+            id String @id @default(dbgenerated("(uuid())")) @test.Char(36)
+            name String
+        }
+        model SpacesTest {
+            id String @id @default(dbgenerated(" ( uuid( ) ) ")) @test.Char(36)
+            name String
+        }
+        model ChoppedTest {
+            id String @id @default(dbgenerated("(uuid())"))
+            name String
+        }
+        "#}
+        .to_owned()
+    }
+
     #[connector_test]
     async fn binary_uuid(runner: Runner) -> TestResult<()> {
         run_query!(
@@ -57,7 +76,7 @@ mod special_id_values {
         Ok(())
     }
 
-    #[connector_test]
+    #[connector_test(schema(schema_string_ids), only(MySql(8), KingbaseMysql))]
     async fn str_uuid(runner: Runner) -> TestResult<()> {
         run_query!(
             runner,
@@ -89,7 +108,7 @@ mod special_id_values {
         Ok(())
     }
 
-    #[connector_test]
+    #[connector_test(schema(schema_string_ids), only(MySql(8), KingbaseMysql))]
     async fn extra_spaces_are_removed(runner: Runner) -> TestResult<()> {
         run_query!(
             runner,
@@ -105,7 +124,7 @@ mod special_id_values {
         Ok(())
     }
 
-    #[connector_test]
+    #[connector_test(schema(schema_string_ids), only(MySql(8), KingbaseMysql))]
     async fn uuid_without_native_type(runner: Runner) -> TestResult<()> {
         run_query!(
             runner,
@@ -121,7 +140,7 @@ mod special_id_values {
         Ok(())
     }
 
-    #[connector_test]
+    #[connector_test(schema(schema_string_ids), only(MySql(8), KingbaseMysql))]
     async fn uuid_is_provided(runner: Runner) -> TestResult<()> {
         assert_query!(
             runner,

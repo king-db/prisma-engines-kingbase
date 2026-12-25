@@ -104,8 +104,14 @@
 //! # }
 //! ```
 
-#[cfg(not(any(feature = "sqlite", feature = "postgresql", feature = "mysql", feature = "mssql")))]
-compile_error!("one of 'sqlite', 'postgresql', 'mysql' or 'mssql' features must be enabled");
+#[cfg(not(any(
+    feature = "sqlite",
+    feature = "postgresql",
+    feature = "mysql",
+    feature = "mssql",
+    feature = "kingbase-oracle"
+)))]
+compile_error!("one of 'sqlite', 'postgresql', 'mysql', 'mssql' or 'kingbase-oracle' features must be enabled");
 
 #[macro_use]
 mod macros;

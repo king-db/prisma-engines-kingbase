@@ -17,11 +17,15 @@ quaint = { path = "../../quaint", default-features = false, optional = true }
 default = []
 sql = ["quaint"]
 all-native = [
+    "kingbase-mysql-native",
+    "kingbase-oracle-native",
     "postgresql-native",
     "mssql-native",
     "mysql-native",
     "sqlite-native",
 ]
+kingbase-mysql-native = ["quaint/kingbase-mysql-native"]
+kingbase-oracle-native = ["quaint/kingbase-oracle-native"]
 postgresql-native = ["quaint/postgresql-native"]
 mssql-native = ["quaint/mssql-native"]
 mysql-native = ["quaint/mysql-native"]

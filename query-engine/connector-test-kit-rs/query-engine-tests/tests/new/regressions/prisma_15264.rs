@@ -1,6 +1,6 @@
 use query_engine_tests::*;
 
-#[test_suite(schema(schema), only(MySql))]
+#[test_suite(schema(schema), only(MySql, KingbaseMysql))]
 mod prisma_15264 {
     use indoc::indoc;
 

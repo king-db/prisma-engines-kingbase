@@ -122,7 +122,7 @@ fn coerce_json_relation_to_pv(value: serde_json::Value, rs: &RelationSelection) 
 
 pub(crate) fn coerce_json_scalar_to_pv(value: serde_json::Value, sf: &ScalarField) -> crate::Result<PrismaValue> {
     if sf.type_identifier().is_json() && !sf.is_list() {
-        return Ok(PrismaValue::Json(serde_json::to_string(&value)?));
+        return sf.dm.schema.connector.parse_json_value(value).map_err(Into::into);
     }
 
     if sf.type_identifier().is_json() && sf.is_list() {

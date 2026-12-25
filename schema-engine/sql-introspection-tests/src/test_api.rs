@@ -63,6 +63,26 @@ impl TestApi {
                 connection_string.to_owned(),
                 me,
             )
+        } else if tags.contains(Tags::KingbaseMysql) {
+            let (_, cs) = args.create_kingbase_mysql_database().await;
+            let mut me = SqlSchemaConnector::new_kingbase_mysql();
+            me.set_params(ConnectorParams {
+                connection_string: cs.clone(),
+                preview_features,
+                shadow_database_connection_string: None,
+            })
+            .unwrap();
+            (Quaint::new(&cs).await.unwrap(), cs, me)
+        } else if tags.contains(Tags::KingbaseOracle) {
+            let (_, cs) = args.create_kingbase_oracle_database().await;
+            let mut me = SqlSchemaConnector::new_kingbase_oracle();
+            me.set_params(ConnectorParams {
+                connection_string: cs.clone(),
+                preview_features,
+                shadow_database_connection_string: None,
+            })
+            .unwrap();
+            (Quaint::new(&cs).await.unwrap(), cs, me)
         } else if tags.contains(Tags::Mysql) {
             let (_, cs) = args.create_mysql_database().await;
             let mut me = SqlSchemaConnector::new_mysql();
@@ -321,10 +341,11 @@ impl TestApi {
             schema_name: self.schema_name().to_owned(),
             database: self.database.clone(),
             sql_variant: match self.sql_family() {
-                SqlFamily::Mysql => barrel::SqlVariant::Mysql,
-                SqlFamily::Postgres => barrel::SqlVariant::Pg,
-                SqlFamily::Sqlite => barrel::SqlVariant::Sqlite,
-                SqlFamily::Mssql => barrel::SqlVariant::Mssql,
+                SqlFamily::Mysql => Some(barrel::SqlVariant::Mysql),
+                SqlFamily::Postgres => Some(barrel::SqlVariant::Pg),
+                SqlFamily::Sqlite => Some(barrel::SqlVariant::Sqlite),
+                SqlFamily::Mssql => Some(barrel::SqlVariant::Mssql),
+                SqlFamily::KingbaseOracle => None,
             },
             tags: self.tags(),
         }

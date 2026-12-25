@@ -150,7 +150,8 @@ mod upsert_inside_update {
     }
 
     // "a PM to CM  relation with the children already in a relation" should "work through a nested mutation by unique for update"
-    #[relation_link_test(on_parent = "ToMany", on_child = "ToMany")]
+    // Unordered query results do not guarantee the order expected by these snapshots.
+    #[relation_link_test(on_parent = "ToMany", on_child = "ToMany", exclude(KingbaseOracle))]
     async fn pm_cm_child_inrel_update(runner: &Runner, t: &DatamodelWithParams) -> TestResult<()> {
         let parent = t.parent().parse(
             run_query_json!(
@@ -205,7 +206,8 @@ mod upsert_inside_update {
     }
 
     // "a PM to CM  relation with the children already in a relation" should "work through a nested mutation by unique for create"
-    #[relation_link_test(on_parent = "ToMany", on_child = "ToMany")]
+    // Unordered query results do not guarantee the order expected by these snapshots.
+    #[relation_link_test(on_parent = "ToMany", on_child = "ToMany", exclude(KingbaseOracle))]
     async fn pm_cm_child_inrel_create(runner: &Runner, t: &DatamodelWithParams) -> TestResult<()> {
         let parent = t.parent().parse(
             run_query_json!(

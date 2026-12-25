@@ -5,6 +5,8 @@ use sql_schema_describer::{
     TableColumnId,
 };
 
+pub(crate) mod kingbase_mysql;
+pub(crate) mod kingbase_oracle;
 mod mssql;
 mod mysql;
 mod postgres;
@@ -12,6 +14,24 @@ mod sqlite;
 
 /// Trait to specialize SQL schema diffing (resulting in migration steps) by SQL backend.
 pub(crate) trait SqlSchemaDifferFlavour {
+    fn should_recreate_fks_covered_by_deleted_indexes(&self) -> bool {
+        false
+    }
+    fn dbgenerated_defaults_match(
+        &self,
+        _columns: MigrationPair<TableColumnWalker<'_>>,
+        previous: &str,
+        next: &str,
+    ) -> bool {
+        previous.eq_ignore_ascii_case(next)
+    }
+    fn primary_key_column_type_change_requires_recreation(
+        &self,
+        _columns: MigrationPair<TableColumnWalker<'_>>,
+    ) -> bool {
+        true
+    }
+
     fn can_alter_primary_keys(&self) -> bool {
         false
     }

@@ -1,6 +1,6 @@
 use query_engine_tests::*;
 
-#[test_suite(only(MySql, Postgres, Sqlite, Vitess))]
+#[test_suite(only(MySql, Postgres, Sqlite, Vitess, KingbaseMysql, KingbaseOracle))]
 //  bring_your_own_id
 mod byoid {
     use indoc::indoc;
@@ -45,7 +45,10 @@ mod byoid {
     }
 
     // "A Create Mutation" should "create and return item with own Id"
-    #[connector_test(schema(schema_1), only(MySql, Postgres, Sqlite, Vitess))]
+    #[connector_test(
+        schema(schema_1),
+        only(MySql, Postgres, Sqlite, Vitess, KingbaseMysql, KingbaseOracle)
+    )]
     async fn create_and_return_item_woi_1(runner: Runner) -> TestResult<()> {
         insta::assert_snapshot!(
           run_query!(&runner, r#"mutation {
@@ -55,6 +58,7 @@ mod byoid {
         );
 
         let error_target = match runner.connector_version() {
+            ConnectorVersion::KingbaseMysql(_) | ConnectorVersion::KingbaseOracle(_) => "constraint: `Parent_pkey`",
             query_engine_tests::ConnectorVersion::MySql(_)
             | query_engine_tests::ConnectorVersion::Vitess(Some(query_tests_setup::VitessVersion::PlanetscaleJsNapi))
             | query_engine_tests::ConnectorVersion::Vitess(Some(query_tests_setup::VitessVersion::PlanetscaleJsWasm)) => {
@@ -80,7 +84,10 @@ mod byoid {
     }
 
     // "A Create Mutation" should "create and return item with own Id"
-    #[connector_test(schema(schema_2), only(MySql, Postgres, Sqlite, Vitess))]
+    #[connector_test(
+        schema(schema_2),
+        only(MySql, Postgres, Sqlite, Vitess, KingbaseMysql, KingbaseOracle)
+    )]
     async fn create_and_return_item_woi_2(runner: Runner) -> TestResult<()> {
         insta::assert_snapshot!(
           run_query!(&runner, r#"mutation {
@@ -90,6 +97,7 @@ mod byoid {
         );
 
         let error_target = match runner.connector_version() {
+            ConnectorVersion::KingbaseMysql(_) | ConnectorVersion::KingbaseOracle(_) => "constraint: `Parent_pkey`",
             query_engine_tests::ConnectorVersion::MySql(_)
             | query_engine_tests::ConnectorVersion::Vitess(Some(query_tests_setup::VitessVersion::PlanetscaleJsNapi))
             | query_engine_tests::ConnectorVersion::Vitess(Some(query_tests_setup::VitessVersion::PlanetscaleJsWasm)) => {
@@ -145,7 +153,10 @@ mod byoid {
     }
 
     // "A Nested Create Mutation" should "create and return item with own Id"
-    #[connector_test(schema(schema_1), only(MySql, Postgres, Sqlite, Vitess))]
+    #[connector_test(
+        schema(schema_1),
+        only(MySql, Postgres, Sqlite, Vitess, KingbaseMysql, KingbaseOracle)
+    )]
     async fn nested_create_return_item_woi_1(runner: Runner) -> TestResult<()> {
         insta::assert_snapshot!(
           run_query!(&runner, r#"mutation {
@@ -155,6 +166,7 @@ mod byoid {
         );
 
         let error_target = match runner.connector_version() {
+            ConnectorVersion::KingbaseMysql(_) | ConnectorVersion::KingbaseOracle(_) => "constraint: `Child_pkey`",
             query_engine_tests::ConnectorVersion::MySql(_)
             | query_engine_tests::ConnectorVersion::Vitess(Some(query_tests_setup::VitessVersion::PlanetscaleJsNapi))
             | query_engine_tests::ConnectorVersion::Vitess(Some(query_tests_setup::VitessVersion::PlanetscaleJsWasm)) => {
@@ -180,7 +192,10 @@ mod byoid {
     }
 
     // "A Nested Create Mutation" should "create and return item with own Id"
-    #[connector_test(schema(schema_2), only(MySql, Postgres, Sqlite, Vitess))]
+    #[connector_test(
+        schema(schema_2),
+        only(MySql, Postgres, Sqlite, Vitess, KingbaseMysql, KingbaseOracle)
+    )]
     async fn nested_create_return_item_woi_2(runner: Runner) -> TestResult<()> {
         insta::assert_snapshot!(
           run_query!(&runner, r#"mutation {
@@ -190,6 +205,7 @@ mod byoid {
         );
 
         let error_target = match runner.connector_version() {
+            ConnectorVersion::KingbaseMysql(_) | ConnectorVersion::KingbaseOracle(_) => "constraint: `Child_pkey`",
             query_engine_tests::ConnectorVersion::MySql(_)
             | query_engine_tests::ConnectorVersion::Vitess(Some(query_tests_setup::VitessVersion::PlanetscaleJsNapi))
             | query_engine_tests::ConnectorVersion::Vitess(Some(query_tests_setup::VitessVersion::PlanetscaleJsWasm)) => {

@@ -2,6 +2,9 @@
 
 #![deny(rust_2018_idioms, unsafe_code, missing_docs)]
 
+#[cfg(test)]
+mod test_support;
+
 mod apply_migration;
 mod database_schema;
 mod error;
@@ -18,7 +21,9 @@ mod sql_schema_differ;
 
 use database_schema::SqlDatabaseSchema;
 use enumflags2::BitFlags;
-use flavour::{MssqlFlavour, MysqlFlavour, PostgresFlavour, SqlFlavour, SqliteFlavour};
+use flavour::{
+    KingbaseMysqlFlavour, KingbaseOracleFlavour, MssqlFlavour, MysqlFlavour, PostgresFlavour, SqlFlavour, SqliteFlavour,
+};
 use migration_pair::MigrationPair;
 use psl::{datamodel_connector::NativeTypeInstance, parser_database::ScalarType, ValidatedSchema};
 use quaint::connector::DescribedQuery;
@@ -76,6 +81,22 @@ impl SqlSchemaConnector {
     pub fn new_mysql() -> Self {
         SqlSchemaConnector {
             flavour: Box::<MysqlFlavour>::default(),
+            host: Arc::new(EmptyHost),
+        }
+    }
+
+    /// Initialize a KingbaseES Mysql compatibility-mode migration connector.
+    pub fn new_kingbase_mysql() -> Self {
+        Self {
+            flavour: Box::<KingbaseMysqlFlavour>::default(),
+            host: Arc::new(EmptyHost),
+        }
+    }
+
+    /// Initialize a KingbaseES Oracle compatibility-mode migration connector.
+    pub fn new_kingbase_oracle() -> Self {
+        Self {
+            flavour: Box::<KingbaseOracleFlavour>::default(),
             host: Arc::new(EmptyHost),
         }
     }

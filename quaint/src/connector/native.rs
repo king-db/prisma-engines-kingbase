@@ -1,3 +1,7 @@
+#[cfg(feature = "kingbase-mysql")]
+use crate::connector::KingbaseMysqlUrl;
+#[cfg(feature = "kingbase-oracle")]
+use crate::connector::KingbaseOracleUrl;
 #[cfg(feature = "mssql")]
 use crate::connector::MssqlUrl;
 #[cfg(feature = "mysql")]
@@ -9,6 +13,12 @@ use crate::connector::PostgresUrl;
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug, Clone)]
 pub enum NativeConnectionInfo {
+    /// A KingbaseES Oracle-compatible connection URL.
+    #[cfg(feature = "kingbase-oracle")]
+    KingbaseOracle(KingbaseOracleUrl),
+    /// A KingbaseES MySQL-compatible connection URL.
+    #[cfg(feature = "kingbase-mysql")]
+    KingbaseMysql(KingbaseMysqlUrl),
     /// A PostgreSQL connection URL.
     #[cfg(feature = "postgresql")]
     Postgres(PostgresUrl),

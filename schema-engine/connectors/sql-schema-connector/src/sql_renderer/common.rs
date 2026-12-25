@@ -36,6 +36,9 @@ where
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Quoted<T> {
     Double(T),
+    OracleIdentifier(T),
+    OracleString(T),
+    KingbaseMysqlIdentifier(T),
     Single(T),
     Backticks(T),
     SquareBrackets(T),
@@ -81,6 +84,11 @@ where
 {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Quoted::OracleIdentifier(inner) => {
+                Display::fmt(&sql_ddl::kingbase_oracle::OracleIdentifier(&inner.to_string()), f)
+            }
+            Quoted::OracleString(inner) => Display::fmt(&sql_ddl::kingbase_oracle::OracleString(&inner.to_string()), f),
+            Quoted::KingbaseMysqlIdentifier(inner) => write!(f, "`{}`", inner.to_string().replace('`', "``")),
             Quoted::Double(inner) => write!(f, "\"{inner}\""),
             Quoted::Single(inner) => write!(f, "'{inner}'"),
             Quoted::Backticks(inner) => write!(f, "`{inner}`"),

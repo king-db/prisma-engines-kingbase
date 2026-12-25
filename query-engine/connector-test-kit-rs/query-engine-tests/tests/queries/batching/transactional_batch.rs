@@ -181,7 +181,7 @@ mod transactional {
     }
 
     // Only postgres for basic testing
-    #[connector_test(only(Postgres))]
+    #[connector_test(only(Postgres, KingbaseOracle))]
     async fn raw_mix(runner: Runner) -> TestResult<()> {
         // Existing ModelA in the DB will prevent the nested ModelA creation in the batch.
         insta::assert_snapshot!(
@@ -201,10 +201,17 @@ mod transactional {
         ];
 
         let batch_results = runner.batch(queries, true, None).await?;
-        insta::assert_snapshot!(
-            batch_results.to_string(),
-            @r###"{"batchResult":[{"data":{"createOneModelB":{"id":1}}},{"data":{"executeRaw":1}},{"data":{"queryRaw":{"columns":["id"],"types":["int"],"rows":[]}}}]}"###
-        );
+        if matches!(runner.connector_version(), ConnectorVersion::KingbaseOracle(_)) {
+            insta::assert_snapshot!(
+                batch_results.to_string(),
+                @r###"{"batchResult":[{"data":{"createOneModelB":{"id":1}}},{"data":{"executeRaw":1}},{"data":{"queryRaw":{"columns":["id"],"types":["decimal"],"rows":[]}}}]}"###
+            );
+        } else {
+            insta::assert_snapshot!(
+                batch_results.to_string(),
+                @r###"{"batchResult":[{"data":{"createOneModelB":{"id":1}}},{"data":{"executeRaw":1}},{"data":{"queryRaw":{"columns":["id"],"types":["int"],"rows":[]}}}]}"###
+            );
+        }
 
         Ok(())
     }

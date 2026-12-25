@@ -2,11 +2,15 @@
 //! in order to avoid cluttering the connector with conditionals. This is a private implementation
 //! detail of the SQL connector.
 
+pub(crate) mod kingbase_mysql;
+pub(crate) mod kingbase_oracle;
 mod mssql;
 mod mysql;
 mod postgres;
 mod sqlite;
 
+pub(crate) use kingbase_mysql::KingbaseMysqlFlavour;
+pub(crate) use kingbase_oracle::KingbaseOracleFlavour;
 pub(crate) use mssql::MssqlFlavour;
 pub(crate) use mysql::MysqlFlavour;
 pub(crate) use postgres::PostgresFlavour;

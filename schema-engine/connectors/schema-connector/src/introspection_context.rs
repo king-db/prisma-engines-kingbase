@@ -113,6 +113,8 @@ impl IntrospectionContext {
             "cockroachdb" => SqlFamily::Postgres,
             "sqlite" => SqlFamily::Sqlite,
             "sqlserver" => SqlFamily::Mssql,
+            "kingbase-oracle" => SqlFamily::KingbaseOracle,
+            "kingbase-mysql" | "kingbase" => SqlFamily::Mysql,
             "mysql" => SqlFamily::Mysql,
             name => unreachable!("The name `{}` for the datamodel connector is not known", name),
         }

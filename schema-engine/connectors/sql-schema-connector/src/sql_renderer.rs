@@ -9,6 +9,8 @@
 //!   statements, this is done later.
 
 mod common;
+pub(crate) mod kingbase_mysql_renderer;
+pub(crate) mod kingbase_oracle_renderer;
 mod mssql_renderer;
 mod mysql_renderer;
 mod postgres_renderer;

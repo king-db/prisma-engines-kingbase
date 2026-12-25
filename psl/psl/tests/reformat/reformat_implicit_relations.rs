@@ -39,6 +39,16 @@ fn back_relation_fields_missing_attributes_should_not_add_attributes_multiple_ti
     "#]];
 
     expected.assert_eq(&reformat(input));
+
+    for provider in ["kingbase-mysql", "kingbase-oracle"] {
+        let header = format!(
+            "datasource db {{\n  provider = \"{provider}\"\n          url = \"{provider}://localhost/prisma\"\n}}\n\n"
+        );
+        let header = format!("{}\n", reformat(&header));
+        let actual = reformat(&format!("{header}{input}"));
+        expected.assert_eq(actual.strip_prefix(&header).unwrap());
+        assert_eq!(reformat(&actual), actual);
+    }
 }
 
 #[test]
@@ -68,6 +78,16 @@ fn back_relations_must_be_added_when_attribute_is_present_with_no_arguments() {
     "#]];
 
     expected.assert_eq(&reformat(input));
+
+    for provider in ["kingbase-mysql", "kingbase-oracle"] {
+        let header = format!(
+            "datasource db {{\n  provider = \"{provider}\"\n          url = \"{provider}://localhost/prisma\"\n}}\n\n"
+        );
+        let header = format!("{}\n", reformat(&header));
+        let actual = reformat(&format!("{header}{input}"));
+        expected.assert_eq(actual.strip_prefix(&header).unwrap());
+        assert_eq!(reformat(&actual), actual);
+    }
 }
 
 #[test]
@@ -99,6 +119,16 @@ fn scalar_field_and_attribute_must_be_added_even_when_attribute_is_missing_and_b
     "#]];
 
     expected.assert_eq(&reformat(input));
+
+    for provider in ["kingbase-mysql", "kingbase-oracle"] {
+        let header = format!(
+            "datasource db {{\n  provider = \"{provider}\"\n          url = \"{provider}://localhost/prisma\"\n}}\n\n"
+        );
+        let header = format!("{}\n", reformat(&header));
+        let actual = reformat(&format!("{header}{input}"));
+        expected.assert_eq(actual.strip_prefix(&header).unwrap());
+        assert_eq!(reformat(&actual), actual);
+    }
 }
 
 #[test]
@@ -141,6 +171,16 @@ fn scalar_field_and_attribute_must_be_added_even_when_attribute_is_missing_and_o
     "#]];
 
     expected.assert_eq(&reformat(input));
+
+    for provider in ["kingbase-mysql", "kingbase-oracle"] {
+        let header = format!(
+            "datasource db {{\n  provider = \"{provider}\"\n          url = \"{provider}://localhost/prisma\"\n}}\n\n"
+        );
+        let header = format!("{}\n", reformat(&header));
+        let actual = reformat(&format!("{header}{input}"));
+        expected.assert_eq(actual.strip_prefix(&header).unwrap());
+        assert_eq!(reformat(&actual), actual);
+    }
 }
 
 #[test]
@@ -172,6 +212,16 @@ fn back_relations_must_be_added_even_when_attribute_is_missing_for_one_to_one() 
     "#]];
 
     expected.assert_eq(&reformat(input));
+
+    for provider in ["kingbase-mysql", "kingbase-oracle"] {
+        let header = format!(
+            "datasource db {{\n  provider = \"{provider}\"\n          url = \"{provider}://localhost/prisma\"\n}}\n\n"
+        );
+        let header = format!("{}\n", reformat(&header));
+        let actual = reformat(&format!("{header}{input}"));
+        expected.assert_eq(actual.strip_prefix(&header).unwrap());
+        assert_eq!(reformat(&actual), actual);
+    }
 }
 
 #[test]
@@ -203,6 +253,16 @@ fn back_relations_and_attribute_must_be_added_even_when_attribute_is_missing_for
     "#]];
 
     expected.assert_eq(&reformat(input));
+
+    for provider in ["kingbase-mysql", "kingbase-oracle"] {
+        let header = format!(
+            "datasource db {{\n  provider = \"{provider}\"\n          url = \"{provider}://localhost/prisma\"\n}}\n\n"
+        );
+        let header = format!("{}\n", reformat(&header));
+        let actual = reformat(&format!("{header}{input}"));
+        expected.assert_eq(actual.strip_prefix(&header).unwrap());
+        assert_eq!(reformat(&actual), actual);
+    }
 }
 
 #[test]
@@ -233,6 +293,16 @@ fn relation_attribute_must_not_be_added_for_many_to_many() {
     "#]];
 
     expected.assert_eq(&reformat(input));
+
+    for provider in ["kingbase-mysql", "kingbase-oracle"] {
+        let header = format!(
+            "datasource db {{\n  provider = \"{provider}\"\n          url = \"{provider}://localhost/prisma\"\n}}\n\n"
+        );
+        let header = format!("{}\n", reformat(&header));
+        let actual = reformat(&format!("{header}{input}"));
+        expected.assert_eq(actual.strip_prefix(&header).unwrap());
+        assert_eq!(reformat(&actual), actual);
+    }
 }
 
 #[test]
@@ -265,6 +335,16 @@ fn must_add_relation_attribute_to_an_existing_field() {
     "#]];
 
     expected.assert_eq(&reformat(input));
+
+    for provider in ["kingbase-mysql", "kingbase-oracle"] {
+        let header = format!(
+            "datasource db {{\n  provider = \"{provider}\"\n          url = \"{provider}://localhost/prisma\"\n}}\n\n"
+        );
+        let header = format!("{}\n", reformat(&header));
+        let actual = reformat(&format!("{header}{input}"));
+        expected.assert_eq(actual.strip_prefix(&header).unwrap());
+        assert_eq!(reformat(&actual), actual);
+    }
 }
 
 #[test]
@@ -294,6 +374,16 @@ fn must_add_back_relation_fields_for_given_list_field() {
     "#]];
 
     expected.assert_eq(&reformat(input));
+
+    for provider in ["kingbase-mysql", "kingbase-oracle"] {
+        let header = format!(
+            "datasource db {{\n  provider = \"{provider}\"\n          url = \"{provider}://localhost/prisma\"\n}}\n\n"
+        );
+        let header = format!("{}\n", reformat(&header));
+        let actual = reformat(&format!("{header}{input}"));
+        expected.assert_eq(actual.strip_prefix(&header).unwrap());
+        assert_eq!(reformat(&actual), actual);
+    }
 }
 
 #[test]
@@ -324,6 +414,16 @@ fn must_add_back_relation_fields_for_given_singular_field() {
     "#]];
 
     expected.assert_eq(&reformat(input));
+
+    for provider in ["kingbase-mysql", "kingbase-oracle"] {
+        let header = format!(
+            "datasource db {{\n  provider = \"{provider}\"\n          url = \"{provider}://localhost/prisma\"\n}}\n\n"
+        );
+        let header = format!("{}\n", reformat(&header));
+        let actual = reformat(&format!("{header}{input}"));
+        expected.assert_eq(actual.strip_prefix(&header).unwrap());
+        assert_eq!(reformat(&actual), actual);
+    }
 }
 
 #[test]
@@ -346,6 +446,16 @@ fn must_add_back_relation_fields_for_self_relations() {
     "#]];
 
     expected.assert_eq(&reformat(input));
+
+    for provider in ["kingbase-mysql", "kingbase-oracle"] {
+        let header = format!(
+            "datasource db {{\n  provider = \"{provider}\"\n          url = \"{provider}://localhost/prisma\"\n}}\n\n"
+        );
+        let header = format!("{}\n", reformat(&header));
+        let actual = reformat(&format!("{header}{input}"));
+        expected.assert_eq(actual.strip_prefix(&header).unwrap());
+        assert_eq!(reformat(&actual), actual);
+    }
 }
 
 #[test]
@@ -375,6 +485,16 @@ fn should_camel_case_back_relation_field_name() {
     "#]];
 
     expected.assert_eq(&reformat(input));
+
+    for provider in ["kingbase-mysql", "kingbase-oracle"] {
+        let header = format!(
+            "datasource db {{\n  provider = \"{provider}\"\n          url = \"{provider}://localhost/prisma\"\n}}\n\n"
+        );
+        let header = format!("{}\n", reformat(&header));
+        let actual = reformat(&format!("{header}{input}"));
+        expected.assert_eq(actual.strip_prefix(&header).unwrap());
+        assert_eq!(reformat(&actual), actual);
+    }
 }
 
 #[test]
@@ -410,6 +530,16 @@ fn add_backrelation_for_unambiguous_self_relations_in_presence_of_unrelated_othe
     "#]];
 
     expected.assert_eq(&reformat(input));
+
+    for provider in ["kingbase-mysql", "kingbase-oracle"] {
+        let header = format!(
+            "datasource db {{\n  provider = \"{provider}\"\n          url = \"{provider}://localhost/prisma\"\n}}\n\n"
+        );
+        let header = format!("{}\n", reformat(&header));
+        let actual = reformat(&format!("{header}{input}"));
+        expected.assert_eq(actual.strip_prefix(&header).unwrap());
+        assert_eq!(reformat(&actual), actual);
+    }
 }
 
 #[test]
@@ -443,6 +573,16 @@ fn must_succeed_when_fields_argument_is_missing_for_one_to_many() {
     "#]];
 
     expected.assert_eq(&reformat(input));
+
+    for provider in ["kingbase-mysql", "kingbase-oracle"] {
+        let header = format!(
+            "datasource db {{\n  provider = \"{provider}\"\n          url = \"{provider}://localhost/prisma\"\n}}\n\n"
+        );
+        let header = format!("{}\n", reformat(&header));
+        let actual = reformat(&format!("{header}{input}"));
+        expected.assert_eq(actual.strip_prefix(&header).unwrap());
+        assert_eq!(reformat(&actual), actual);
+    }
 }
 
 #[test]
@@ -473,6 +613,16 @@ fn must_add_referenced_fields_for_one_to_many_relations() {
     "#]];
 
     expected.assert_eq(&reformat(input));
+
+    for provider in ["kingbase-mysql", "kingbase-oracle"] {
+        let header = format!(
+            "datasource db {{\n  provider = \"{provider}\"\n          url = \"{provider}://localhost/prisma\"\n}}\n\n"
+        );
+        let header = format!("{}\n", reformat(&header));
+        let actual = reformat(&format!("{header}{input}"));
+        expected.assert_eq(actual.strip_prefix(&header).unwrap());
+        assert_eq!(reformat(&actual), actual);
+    }
 }
 
 #[test]
@@ -503,6 +653,16 @@ fn must_add_referenced_fields_for_one_to_many_relations_reverse() {
     "#]];
 
     expected.assert_eq(&reformat(input));
+
+    for provider in ["kingbase-mysql", "kingbase-oracle"] {
+        let header = format!(
+            "datasource db {{\n  provider = \"{provider}\"\n          url = \"{provider}://localhost/prisma\"\n}}\n\n"
+        );
+        let header = format!("{}\n", reformat(&header));
+        let actual = reformat(&format!("{header}{input}"));
+        expected.assert_eq(actual.strip_prefix(&header).unwrap());
+        assert_eq!(reformat(&actual), actual);
+    }
 }
 
 #[test]
@@ -556,6 +716,16 @@ fn must_add_referenced_fields_on_the_right_side_for_one_to_one_relations() {
     "#]];
 
     expected.assert_eq(&reformat(input));
+
+    for provider in ["kingbase-mysql", "kingbase-oracle"] {
+        let header = format!(
+            "datasource db {{\n  provider = \"{provider}\"\n          url = \"{provider}://localhost/prisma\"\n}}\n\n"
+        );
+        let header = format!("{}\n", reformat(&header));
+        let actual = reformat(&format!("{header}{input}"));
+        expected.assert_eq(actual.strip_prefix(&header).unwrap());
+        assert_eq!(reformat(&actual), actual);
+    }
 }
 
 #[test]
@@ -586,6 +756,16 @@ fn must_handle_conflicts_with_existing_fields_if_types_are_compatible() {
     "#]];
 
     expected.assert_eq(&reformat(input));
+
+    for provider in ["kingbase-mysql", "kingbase-oracle"] {
+        let header = format!(
+            "datasource db {{\n  provider = \"{provider}\"\n          url = \"{provider}://localhost/prisma\"\n}}\n\n"
+        );
+        let header = format!("{}\n", reformat(&header));
+        let actual = reformat(&format!("{header}{input}"));
+        expected.assert_eq(actual.strip_prefix(&header).unwrap());
+        assert_eq!(reformat(&actual), actual);
+    }
 }
 
 #[test]
@@ -616,6 +796,16 @@ fn forward_relation_field_generation_picks_up_types_of_existing_underlying_scala
     "#]];
 
     expected.assert_eq(&reformat(input));
+
+    for provider in ["kingbase-mysql", "kingbase-oracle"] {
+        let header = format!(
+            "datasource db {{\n  provider = \"{provider}\"\n          url = \"{provider}://localhost/prisma\"\n}}\n\n"
+        );
+        let header = format!("{}\n", reformat(&header));
+        let actual = reformat(&format!("{header}{input}"));
+        expected.assert_eq(actual.strip_prefix(&header).unwrap());
+        assert_eq!(reformat(&actual), actual);
+    }
 }
 
 #[test]
@@ -690,6 +880,16 @@ fn should_add_back_relations_for_more_complex_cases() {
     "#]];
 
     expected.assert_eq(&reformat(input));
+
+    for provider in ["kingbase-mysql", "kingbase-oracle"] {
+        let header = format!(
+            "datasource db {{\n  provider = \"{provider}\"\n          url = \"{provider}://localhost/prisma\"\n}}\n\n"
+        );
+        let header = format!("{}\n", reformat(&header));
+        let actual = reformat(&format!("{header}{input}"));
+        expected.assert_eq(actual.strip_prefix(&header).unwrap());
+        assert_eq!(reformat(&actual), actual);
+    }
 }
 
 #[test]
@@ -712,6 +912,16 @@ fn should_add_missing_embed_ids_on_self_relations() {
     "#]];
 
     expected.assert_eq(&reformat(input));
+
+    for provider in ["kingbase-mysql", "kingbase-oracle"] {
+        let header = format!(
+            "datasource db {{\n  provider = \"{provider}\"\n          url = \"{provider}://localhost/prisma\"\n}}\n\n"
+        );
+        let header = format!("{}\n", reformat(&header));
+        let actual = reformat(&format!("{header}{input}"));
+        expected.assert_eq(actual.strip_prefix(&header).unwrap());
+        assert_eq!(reformat(&actual), actual);
+    }
 }
 
 #[test]
@@ -742,6 +952,16 @@ fn should_add_referenced_fields_on_the_correct_side_list() {
     "#]];
 
     expected.assert_eq(&reformat(input));
+
+    for provider in ["kingbase-mysql", "kingbase-oracle"] {
+        let header = format!(
+            "datasource db {{\n  provider = \"{provider}\"\n          url = \"{provider}://localhost/prisma\"\n}}\n\n"
+        );
+        let header = format!("{}\n", reformat(&header));
+        let actual = reformat(&format!("{header}{input}"));
+        expected.assert_eq(actual.strip_prefix(&header).unwrap());
+        assert_eq!(reformat(&actual), actual);
+    }
 }
 
 #[test]
@@ -771,6 +991,16 @@ fn no_changes_for_many_to_many_relations() {
     "#]];
 
     expected.assert_eq(&reformat(input));
+
+    for provider in ["kingbase-mysql", "kingbase-oracle"] {
+        let header = format!(
+            "datasource db {{\n  provider = \"{provider}\"\n          url = \"{provider}://localhost/prisma\"\n}}\n\n"
+        );
+        let header = format!("{}\n", reformat(&header));
+        let actual = reformat(&format!("{header}{input}"));
+        expected.assert_eq(actual.strip_prefix(&header).unwrap());
+        assert_eq!(reformat(&actual), actual);
+    }
 }
 
 #[test]
@@ -801,6 +1031,16 @@ fn should_add_referenced_fields_on_the_correct_side_tie_breaker() {
     "#]];
 
     expected.assert_eq(&reformat(input));
+
+    for provider in ["kingbase-mysql", "kingbase-oracle"] {
+        let header = format!(
+            "datasource db {{\n  provider = \"{provider}\"\n          url = \"{provider}://localhost/prisma\"\n}}\n\n"
+        );
+        let header = format!("{}\n", reformat(&header));
+        let actual = reformat(&format!("{header}{input}"));
+        expected.assert_eq(actual.strip_prefix(&header).unwrap());
+        assert_eq!(reformat(&actual), actual);
+    }
 }
 
 #[test]
@@ -842,6 +1082,16 @@ fn should_not_get_confused_with_complicated_self_relations() {
     "#]];
 
     expected.assert_eq(&reformat(input));
+
+    for provider in ["kingbase-mysql", "kingbase-oracle"] {
+        let header = format!(
+            "datasource db {{\n  provider = \"{provider}\"\n          url = \"{provider}://localhost/prisma\"\n}}\n\n"
+        );
+        let header = format!("{}\n", reformat(&header));
+        let actual = reformat(&format!("{header}{input}"));
+        expected.assert_eq(actual.strip_prefix(&header).unwrap());
+        assert_eq!(reformat(&actual), actual);
+    }
 }
 
 #[test]
@@ -881,6 +1131,14 @@ fn back_relations_must_be_added_even_when_env_vars_are_missing() {
     "#]];
 
     expected.assert_eq(&reformat(input));
+
+    for provider in ["kingbase-mysql", "kingbase-oracle"] {
+        let input = kingbase_reformat_source(input, provider);
+        let expected = kingbase_reformat_source(&reformat(expected.data()), provider);
+        let actual = reformat(&input);
+        assert_eq!(actual, expected);
+        assert_eq!(reformat(&actual), actual);
+    }
 }
 
 #[test]
@@ -969,6 +1227,16 @@ fn must_add_required_relation_field_if_underlying_scalar_is_required() {
     "#]];
 
     expected.assert_eq(&reformat(input));
+
+    for provider in ["kingbase-mysql", "kingbase-oracle"] {
+        let header = format!(
+            "datasource db {{\n  provider = \"{provider}\"\n          url = \"{provider}://localhost/prisma\"\n}}\n\n"
+        );
+        let header = format!("{}\n", reformat(&header));
+        let actual = reformat(&format!("{header}{input}"));
+        expected.assert_eq(actual.strip_prefix(&header).unwrap());
+        assert_eq!(reformat(&actual), actual);
+    }
 }
 
 // this crashed
@@ -1011,6 +1279,14 @@ fn issue_10118() {
         }
     "#]];
     expected.assert_eq(&reformat(schema));
+
+    for provider in ["kingbase-mysql", "kingbase-oracle"] {
+        let input = kingbase_reformat_source(schema, provider);
+        let expected = kingbase_reformat_source(&reformat(expected.data()), provider);
+        let actual = reformat(&input);
+        assert_eq!(actual, expected);
+        assert_eq!(reformat(&actual), actual);
+    }
 }
 
 #[test]
@@ -1112,4 +1388,22 @@ fn reformat_missing_forward_relation_arguments_with_crln() {
     "#]];
 
     expected.assert_eq(&reformat(&schema.replace('\n', "\r\n")));
+
+    for provider in ["kingbase-mysql", "kingbase-oracle"] {
+        let input = kingbase_reformat_source(&schema.replace('\n', "\r\n"), provider);
+        let expected = kingbase_reformat_source(&reformat(expected.data()), provider);
+        let actual = reformat(&input);
+        assert_eq!(actual, expected);
+        assert_eq!(reformat(&actual), actual);
+    }
+}
+
+fn kingbase_reformat_source(source: &str, provider: &str) -> String {
+    let start = source.find("datasource ").unwrap();
+    let end = start + source[start..].find('}').unwrap() + 1;
+    let datasource =
+        format!("datasource db {{\n  provider = \"{provider}\"\n  url      = \"{provider}://localhost/prisma\"\n}}");
+    let mut result = source.to_owned();
+    result.replace_range(start..end, &datasource);
+    result
 }

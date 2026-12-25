@@ -467,7 +467,8 @@ mod disconnect_inside_update {
     }
 
     // "a PM to CM  relation with the children already in a relation" should "be disconnectable through a nested mutation by unique"
-    #[relation_link_test(on_parent = "ToMany", on_child = "ToMany")]
+    // Unordered query results do not guarantee the order expected by these snapshots.
+    #[relation_link_test(on_parent = "ToMany", on_child = "ToMany", exclude(KingbaseOracle))]
     async fn pm_cm_child_inrel(runner: &Runner, t: &DatamodelWithParams) -> TestResult<()> {
         // Note for review
         // we were relying of the order of the returned child ids without specifying an order by.
@@ -654,7 +655,8 @@ mod disconnect_inside_update {
     }
 
     // "a PM to CM  relation with the children already in a relation" should "be disconnectable through a nested mutation by unique 3"
-    #[relation_link_test(on_parent = "ToMany", on_child = "ToMany")]
+    // Unordered query results do not guarantee the order expected by these snapshots.
+    #[relation_link_test(on_parent = "ToMany", on_child = "ToMany", exclude(KingbaseOracle))]
     async fn pm_cm_child_inrel_3(runner: &Runner, t: &DatamodelWithParams) -> TestResult<()> {
         let res = run_query_json!(
             runner,

@@ -1,6 +1,12 @@
 #![cfg_attr(target_arch = "wasm32", allow(unused_imports))]
 #![cfg_attr(not(target_arch = "wasm32"), allow(clippy::large_enum_variant))]
 
+#[cfg(feature = "kingbase-mysql")]
+use crate::connector::KingbaseMysqlUrl;
+
+#[cfg(feature = "kingbase-oracle")]
+use crate::connector::KingbaseOracleUrl;
+
 use crate::error::{Error, ErrorKind};
 use std::{borrow::Cow, fmt};
 use url::Url;
@@ -63,6 +69,20 @@ impl ConnectionInfo {
 
         let url = url_result?;
 
+        #[cfg(feature = "kingbase-mysql")]
+        if matches!(url.scheme(), "kingbase-mysql" | "kingbase") {
+            return Ok(ConnectionInfo::Native(NativeConnectionInfo::KingbaseMysql(
+                KingbaseMysqlUrl::new(url)?,
+            )));
+        }
+
+        #[cfg(feature = "kingbase-oracle")]
+        if url.scheme() == "kingbase-oracle" {
+            return Ok(ConnectionInfo::Native(NativeConnectionInfo::KingbaseOracle(
+                KingbaseOracleUrl::new(url)?,
+            )));
+        }
+
         let sql_family = SqlFamily::from_scheme(url.scheme()).ok_or_else(|| {
             let kind =
                 ErrorKind::DatabaseUrlIsInvalid(format!("{} is not a supported database URL scheme.", url.scheme()));
@@ -100,6 +120,10 @@ impl ConnectionInfo {
                 NativeConnectionInfo::Postgres(url) => Some(url.dbname()),
                 #[cfg(feature = "mysql")]
                 NativeConnectionInfo::Mysql(url) => Some(url.dbname()),
+                #[cfg(feature = "kingbase-mysql")]
+                NativeConnectionInfo::KingbaseMysql(url) => url.dbname(),
+                #[cfg(feature = "kingbase-oracle")]
+                NativeConnectionInfo::KingbaseOracle(url) => url.dbname(),
                 #[cfg(feature = "mssql")]
                 NativeConnectionInfo::Mssql(url) => Some(url.dbname()),
                 #[cfg(feature = "sqlite")]
@@ -122,6 +146,14 @@ impl ConnectionInfo {
                 NativeConnectionInfo::Postgres(url) => url.schema(),
                 #[cfg(feature = "mysql")]
                 NativeConnectionInfo::Mysql(url) => url.dbname(),
+                #[cfg(feature = "kingbase-mysql")]
+                NativeConnectionInfo::KingbaseMysql(url) => {
+                    url.schema().unwrap_or(crate::connector::DEFAULT_KINGBASE_MYSQL_SCHEMA)
+                }
+                #[cfg(feature = "kingbase-oracle")]
+                NativeConnectionInfo::KingbaseOracle(url) => {
+                    url.schema().unwrap_or(crate::connector::DEFAULT_KINGBASE_ORACLE_SCHEMA)
+                }
                 #[cfg(feature = "mssql")]
                 NativeConnectionInfo::Mssql(url) => url.schema(),
                 #[cfg(feature = "sqlite")]
@@ -142,6 +174,10 @@ impl ConnectionInfo {
                 NativeConnectionInfo::Postgres(url) => url.host(),
                 #[cfg(feature = "mysql")]
                 NativeConnectionInfo::Mysql(url) => url.host(),
+                #[cfg(feature = "kingbase-mysql")]
+                NativeConnectionInfo::KingbaseMysql(url) => url.host(),
+                #[cfg(feature = "kingbase-oracle")]
+                NativeConnectionInfo::KingbaseOracle(url) => url.host(),
                 #[cfg(feature = "mssql")]
                 NativeConnectionInfo::Mssql(url) => url.host(),
                 #[cfg(feature = "sqlite")]
@@ -161,6 +197,10 @@ impl ConnectionInfo {
                 NativeConnectionInfo::Postgres(url) => Some(url.username()),
                 #[cfg(feature = "mysql")]
                 NativeConnectionInfo::Mysql(url) => Some(url.username()),
+                #[cfg(feature = "kingbase-mysql")]
+                NativeConnectionInfo::KingbaseMysql(url) => Some(Cow::Borrowed(url.username())),
+                #[cfg(feature = "kingbase-oracle")]
+                NativeConnectionInfo::KingbaseOracle(url) => Some(Cow::Borrowed(url.username())),
                 #[cfg(feature = "mssql")]
                 NativeConnectionInfo::Mssql(url) => url.username().map(Cow::from),
                 #[cfg(feature = "sqlite")]
@@ -179,6 +219,10 @@ impl ConnectionInfo {
                 NativeConnectionInfo::Postgres(_) => None,
                 #[cfg(feature = "mysql")]
                 NativeConnectionInfo::Mysql(_) => None,
+                #[cfg(feature = "kingbase-mysql")]
+                NativeConnectionInfo::KingbaseMysql(_) => None,
+                #[cfg(feature = "kingbase-oracle")]
+                NativeConnectionInfo::KingbaseOracle(_) => None,
                 #[cfg(feature = "mssql")]
                 NativeConnectionInfo::Mssql(_) => None,
                 #[cfg(feature = "sqlite")]
@@ -196,6 +240,14 @@ impl ConnectionInfo {
 
     pub fn max_bind_values(&self) -> usize {
         match self {
+            #[cfg(all(not(target_arch = "wasm32"), feature = "kingbase-mysql"))]
+            ConnectionInfo::Native(NativeConnectionInfo::KingbaseMysql(_)) => {
+                self.sql_family().max_bind_values().min(i16::MAX as usize)
+            }
+            #[cfg(all(not(target_arch = "wasm32"), feature = "kingbase-oracle"))]
+            ConnectionInfo::Native(NativeConnectionInfo::KingbaseOracle(_)) => {
+                self.sql_family().max_bind_values().min(i16::MAX as usize)
+            }
             #[cfg(not(target_arch = "wasm32"))]
             ConnectionInfo::Native(_) => self.sql_family().max_bind_values(),
             // Wasm connectors can override the default max bind values.
@@ -212,6 +264,10 @@ impl ConnectionInfo {
                 NativeConnectionInfo::Postgres(_) => SqlFamily::Postgres,
                 #[cfg(feature = "mysql")]
                 NativeConnectionInfo::Mysql(_) => SqlFamily::Mysql,
+                #[cfg(feature = "kingbase-mysql")]
+                NativeConnectionInfo::KingbaseMysql(_) => SqlFamily::Mysql,
+                #[cfg(feature = "kingbase-oracle")]
+                NativeConnectionInfo::KingbaseOracle(_) => SqlFamily::KingbaseOracle,
                 #[cfg(feature = "mssql")]
                 NativeConnectionInfo::Mssql(_) => SqlFamily::Mssql,
                 #[cfg(feature = "sqlite")]
@@ -219,6 +275,20 @@ impl ConnectionInfo {
             },
             ConnectionInfo::External(info) => info.sql_family.to_owned(),
         }
+    }
+
+    /// Whether the native connection uses KES MySQL compatibility mode.
+    pub fn is_kingbase_mysql(&self) -> bool {
+        match self {
+            #[cfg(all(not(target_arch = "wasm32"), feature = "kingbase-mysql"))]
+            ConnectionInfo::Native(NativeConnectionInfo::KingbaseMysql(_)) => true,
+            _ => false,
+        }
+    }
+
+    /// Whether the connection uses Kingbase Oracle compatibility mode.
+    pub fn is_kingbase_oracle(&self) -> bool {
+        self.sql_family().is_kingbase_oracle()
     }
 
     /// The provided database port, if applicable.
@@ -230,6 +300,10 @@ impl ConnectionInfo {
                 NativeConnectionInfo::Postgres(url) => Some(url.port()),
                 #[cfg(feature = "mysql")]
                 NativeConnectionInfo::Mysql(url) => Some(url.port()),
+                #[cfg(feature = "kingbase-mysql")]
+                NativeConnectionInfo::KingbaseMysql(url) => Some(url.port()),
+                #[cfg(feature = "kingbase-oracle")]
+                NativeConnectionInfo::KingbaseOracle(url) => Some(url.port()),
                 #[cfg(feature = "mssql")]
                 NativeConnectionInfo::Mssql(url) => Some(url.port()),
                 #[cfg(feature = "sqlite")]
@@ -244,6 +318,10 @@ impl ConnectionInfo {
         match self {
             #[cfg(all(not(target_arch = "wasm32"), feature = "postgresql"))]
             ConnectionInfo::Native(NativeConnectionInfo::Postgres(PostgresUrl::Native(url))) => url.pg_bouncer(),
+            #[cfg(all(not(target_arch = "wasm32"), feature = "kingbase-mysql"))]
+            ConnectionInfo::Native(NativeConnectionInfo::KingbaseMysql(url)) => url.pg_bouncer(),
+            #[cfg(all(not(target_arch = "wasm32"), feature = "kingbase-oracle"))]
+            ConnectionInfo::Native(NativeConnectionInfo::KingbaseOracle(url)) => url.pg_bouncer(),
             _ => false,
         }
     }
@@ -258,6 +336,10 @@ impl ConnectionInfo {
                 NativeConnectionInfo::Postgres(url) => format!("{}:{}", url.host(), url.port()),
                 #[cfg(feature = "mysql")]
                 NativeConnectionInfo::Mysql(url) => format!("{}:{}", url.host(), url.port()),
+                #[cfg(feature = "kingbase-mysql")]
+                NativeConnectionInfo::KingbaseMysql(url) => format!("{}:{}", url.host(), url.port()),
+                #[cfg(feature = "kingbase-oracle")]
+                NativeConnectionInfo::KingbaseOracle(url) => format!("{}:{}", url.host(), url.port()),
                 #[cfg(feature = "mssql")]
                 NativeConnectionInfo::Mssql(url) => format!("{}:{}", url.host(), url.port()),
                 #[cfg(feature = "sqlite")]
@@ -290,6 +372,8 @@ impl ConnectionInfo {
 /// One of the supported SQL variants.
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub enum SqlFamily {
+    #[cfg(feature = "kingbase-oracle")]
+    KingbaseOracle,
     #[cfg(feature = "postgresql")]
     Postgres,
     #[cfg(feature = "mysql")]
@@ -306,6 +390,8 @@ impl SqlFamily {
         match self {
             #[cfg(feature = "postgresql")]
             SqlFamily::Postgres => "postgresql",
+            #[cfg(feature = "kingbase-oracle")]
+            SqlFamily::KingbaseOracle => "kingbase-oracle",
             #[cfg(feature = "mysql")]
             SqlFamily::Mysql => "mysql",
             #[cfg(feature = "sqlite")]
@@ -322,8 +408,12 @@ impl SqlFamily {
             "file" => Some(SqlFamily::Sqlite),
             #[cfg(feature = "postgresql")]
             "postgres" | "postgresql" => Some(SqlFamily::Postgres),
+            #[cfg(feature = "kingbase-oracle")]
+            "kingbase-oracle" => Some(SqlFamily::KingbaseOracle),
             #[cfg(feature = "mysql")]
             "mysql" => Some(SqlFamily::Mysql),
+            #[cfg(feature = "kingbase-mysql")]
+            "kingbase" | "kingbase-mysql" => Some(SqlFamily::Mysql),
             _ => None,
         }
     }
@@ -333,6 +423,8 @@ impl SqlFamily {
         match self {
             #[cfg(feature = "postgresql")]
             SqlFamily::Postgres => None,
+            #[cfg(feature = "kingbase-oracle")]
+            SqlFamily::KingbaseOracle => None,
             #[cfg(feature = "mysql")]
             SqlFamily::Mysql => None,
             #[cfg(feature = "sqlite")]
@@ -369,6 +461,8 @@ impl SqlFamily {
         match self {
             #[cfg(feature = "postgresql")]
             SqlFamily::Postgres => 32766,
+            #[cfg(feature = "kingbase-oracle")]
+            SqlFamily::KingbaseOracle => i16::MAX as usize,
             #[cfg(feature = "mysql")]
             SqlFamily::Mysql => 65535,
             #[cfg(feature = "sqlite")]
@@ -393,6 +487,18 @@ impl SqlFamily {
     #[cfg(not(feature = "postgresql"))]
     pub fn is_postgres(&self) -> bool {
         false
+    }
+
+    /// True when this is the independent Kingbase Oracle SQL family.
+    pub fn is_kingbase_oracle(&self) -> bool {
+        #[cfg(feature = "kingbase-oracle")]
+        {
+            matches!(self, SqlFamily::KingbaseOracle)
+        }
+        #[cfg(not(feature = "kingbase-oracle"))]
+        {
+            false
+        }
     }
 
     /// True, if family is MySQL.
@@ -470,5 +576,55 @@ mod tests {
         } else {
             panic!("Wrong type of connection info, should be Mysql");
         }
+    }
+}
+
+#[cfg(all(test, feature = "kingbase-oracle-native"))]
+mod kingbase_oracle_tests {
+    use super::*;
+
+    #[test]
+    fn kingbase_oracle_connection_info_preserves_provider_and_schema() {
+        let info = ConnectionInfo::from_url("kingbase-oracle://user@localhost:54325/prisma?schema=tenant").unwrap();
+        assert_eq!(info.sql_family(), SqlFamily::KingbaseOracle);
+        assert!(info.is_kingbase_oracle());
+        assert!(!info.is_kingbase_mysql());
+        assert!(!info.sql_family().is_postgres());
+        assert_eq!(info.dbname(), Some("prisma"));
+        assert_eq!(info.schema_name(), "tenant");
+        assert_eq!(info.port(), Some(54325));
+        assert_eq!(info.max_bind_values(), i16::MAX as usize);
+        assert!(SqlFamily::scheme_is_supported("kingbase-oracle"));
+    }
+
+    #[test]
+    fn kingbase_oracle_zero_offset_does_not_consume_bind_budget() {
+        use crate::ast::{Column, Comparable, Select};
+        use crate::visitor::{KingbaseOracle, Visitor};
+
+        let ids: Vec<i32> = (0..i16::MAX as i32).collect();
+        let query = Select::from_table("tag")
+            .column("id")
+            .so_that(Column::from("id").in_selection(ids))
+            .offset(0);
+        let (sql, params) = KingbaseOracle::build(query).unwrap();
+        assert_eq!(params.len(), i16::MAX as usize);
+        assert!(!sql.contains("OFFSET"));
+    }
+
+    #[test]
+    fn kingbase_oracle_bind_budget_leaves_room_for_real_offset() {
+        use crate::ast::{Column, Comparable, Select};
+        use crate::visitor::{KingbaseOracle, Visitor};
+
+        let info = ConnectionInfo::from_url("kingbase-oracle://user@localhost:54325/prisma").unwrap();
+        let ids: Vec<i32> = (0..info.max_bind_values() as i32 - 1).collect();
+        let query = Select::from_table("tag")
+            .column("id")
+            .so_that(Column::from("id").in_selection(ids))
+            .offset(1);
+        let (sql, params) = KingbaseOracle::build(query).unwrap();
+        assert_eq!(params.len(), i16::MAX as usize);
+        assert!(sql.ends_with("OFFSET $32767 ROWS"));
     }
 }

@@ -2,7 +2,7 @@ mod column;
 mod differ_database;
 mod enums;
 mod index;
-mod sql_schema_differ_flavour;
+pub(crate) mod sql_schema_differ_flavour;
 mod table;
 
 pub(crate) use column::{ColumnChange, ColumnChanges};
@@ -16,7 +16,7 @@ use crate::{
     SqlFlavour,
 };
 use column::ColumnTypeChange;
-use sql_schema_describer::{walkers::ForeignKeyWalker, IndexId, TableColumnId};
+use sql_schema_describer::{walkers::ForeignKeyWalker, ForeignKeyId, IndexId, TableColumnId};
 use std::{borrow::Cow, collections::HashSet};
 use table::TableDiffer;
 
@@ -32,9 +32,9 @@ pub(crate) fn calculate_steps(
     push_created_schema_steps(&mut steps, &db);
     push_created_table_steps(&mut steps, &db);
     push_dropped_table_steps(&mut steps, &db);
-    push_dropped_index_steps(&mut steps, &db);
+    let recreated_foreign_keys = push_dropped_index_steps(&mut steps, &db);
     push_created_index_steps(&mut steps, &db);
-    push_altered_table_steps(&mut steps, &db);
+    push_altered_table_steps(&mut steps, &db, &recreated_foreign_keys);
     push_redefined_table_steps(&mut steps, &db);
 
     flavour.push_enum_steps(&mut steps, &db);
@@ -94,7 +94,11 @@ fn push_dropped_table_steps(steps: &mut Vec<SqlMigrationStep>, db: &DifferDataba
     }
 }
 
-fn push_altered_table_steps(steps: &mut Vec<SqlMigrationStep>, db: &DifferDatabase<'_>) {
+fn push_altered_table_steps(
+    steps: &mut Vec<SqlMigrationStep>,
+    db: &DifferDatabase<'_>,
+    recreated_foreign_keys: &HashSet<ForeignKeyId>,
+) {
     for table in db.non_redefined_table_pairs() {
         for created_fk in table.created_foreign_keys() {
             steps.push(SqlMigrationStep::AddForeignKey {
@@ -109,7 +113,9 @@ fn push_altered_table_steps(steps: &mut Vec<SqlMigrationStep>, db: &DifferDataba
         }
 
         for fk in table.foreign_key_pairs() {
-            push_foreign_key_pair_changes(fk, steps, db)
+            if !recreated_foreign_keys.contains(&fk.previous.id) {
+                push_foreign_key_pair_changes(fk, steps, db)
+            }
         }
 
         push_alter_primary_key(&table, steps);
@@ -360,11 +366,27 @@ fn push_created_index_steps(steps: &mut Vec<SqlMigrationStep>, db: &DifferDataba
     }
 }
 
-fn push_dropped_index_steps(steps: &mut Vec<SqlMigrationStep>, db: &DifferDatabase<'_>) {
+fn push_dropped_index_steps(steps: &mut Vec<SqlMigrationStep>, db: &DifferDatabase<'_>) -> HashSet<ForeignKeyId> {
     let mut drop_indexes = HashSet::new();
+    let mut recreate_fkeys = HashSet::new();
 
     for tables in db.non_redefined_table_pairs() {
         for index in tables.dropped_indexes() {
+            if db.flavour.should_recreate_fks_covered_by_deleted_indexes() {
+                let dropped = tables.dropped_foreign_keys().map(|fk| fk.id).collect::<HashSet<_>>();
+                let covered = index::get_fks_covered_by_index(tables.previous(), index)
+                    .filter(|fk| !dropped.contains(&fk.id))
+                    .collect::<Vec<_>>();
+                // Keep an index implicitly owned by an unchanged foreign key.
+                if index.index_type() == sql_schema_describer::IndexType::Normal
+                    && covered
+                        .iter()
+                        .any(|fk| fk.constrained_columns().len() == index.columns().len())
+                {
+                    continue;
+                }
+                recreate_fkeys.extend(covered.iter().map(|fk| fk.id));
+            }
             // On MySQL, foreign keys automatically create indexes. These foreign-key-created
             // indexes should only be dropped as part of the foreign key.
             if db.flavour.should_skip_fk_indexes() && index::index_covers_fk(tables.previous(), index) {
@@ -385,9 +407,28 @@ fn push_dropped_index_steps(steps: &mut Vec<SqlMigrationStep>, db: &DifferDataba
         }
     }
 
+    for &foreign_key_id in &recreate_fkeys {
+        steps.push(SqlMigrationStep::DropForeignKey { foreign_key_id });
+        let previous = db.schemas.previous.describer_schema.walk(foreign_key_id);
+        if let Some(next) = db
+            .non_redefined_table_pairs()
+            .find(|table| table.previous().id == previous.table().id)
+            .and_then(|table| {
+                table
+                    .next()
+                    .foreign_keys()
+                    .find(|fk| foreign_keys_match(MigrationPair::new(&previous, fk), db))
+            })
+        {
+            steps.push(SqlMigrationStep::AddForeignKey {
+                foreign_key_id: next.id,
+            });
+        }
+    }
     for index_id in drop_indexes.into_iter() {
         steps.push(SqlMigrationStep::DropIndex { index_id })
     }
+    recreate_fkeys
 }
 
 fn push_redefined_table_steps(steps: &mut Vec<SqlMigrationStep>, db: &DifferDatabase<'_>) {
@@ -540,4 +581,92 @@ fn is_prisma_implicit_m2m_fk(fk: ForeignKeyWalker<'_>) -> bool {
 
 fn all_match<T: PartialEq>(a: &mut dyn ExactSizeIterator<Item = T>, b: &mut dyn ExactSizeIterator<Item = T>) -> bool {
     a.len() == b.len() && a.zip(b).all(|(a, b)| a == b)
+}
+
+#[cfg(test)]
+mod kingbase_oracle_foreign_key_tests {
+    use super::*;
+    use crate::{flavour::KingbaseOracleFlavour, test_support::TestConnector};
+
+    fn schemas() -> (SqlDatabaseSchema, SqlDatabaseSchema) {
+        let source = r#"
+            datasource db {
+                provider = "kingbase-oracle"
+            }
+            model Parent {
+                id Int @id
+                children Child[]
+            }
+            model Child {
+                id Int @id
+                parentId Int
+                extra Int
+                parent Parent @relation(fields: [parentId], references: [id], map: "old_fk")
+                @@unique([parentId, extra], map: "covering_unique")
+            }
+        "#;
+        let target = source
+            .replace("old_fk", "new_fk")
+            .replace("@@unique([parentId, extra], map: \"covering_unique\")", "");
+        let connector = TestConnector::kingbase_oracle();
+        let calculate = |schema: &str| {
+            *SqlDatabaseSchema::from_erased(
+                connector
+                    .schema_from_datamodel(vec![("schema.prisma".into(), schema.into())], None)
+                    .unwrap(),
+            )
+        };
+        (calculate(source), calculate(&target))
+    }
+
+    fn assert_single_recreation(steps: &[SqlMigrationStep]) {
+        assert_eq!(
+            steps
+                .iter()
+                .filter(|step| matches!(step, SqlMigrationStep::DropForeignKey { .. }))
+                .count(),
+            1,
+            "{steps:?}"
+        );
+        assert_eq!(
+            steps
+                .iter()
+                .filter(|step| matches!(step, SqlMigrationStep::AddForeignKey { .. }))
+                .count(),
+            1,
+            "{steps:?}"
+        );
+        assert!(
+            !steps
+                .iter()
+                .any(|step| matches!(step, SqlMigrationStep::RenameForeignKey { .. })),
+            "{steps:?}"
+        );
+    }
+
+    #[test]
+    fn dropped_covering_index_and_foreign_key_rename_generate_one_recreation() {
+        let (previous, next) = schemas();
+        let steps = calculate_steps(MigrationPair::new(&previous, &next), &KingbaseOracleFlavour::default());
+        assert_single_recreation(&steps);
+    }
+
+    #[test]
+    fn recreated_foreign_key_is_not_duplicated_when_parent_redefinition_is_requested() {
+        let (previous, next) = schemas();
+        let flavour = KingbaseOracleFlavour::default();
+        let mut db = DifferDatabase::new(MigrationPair::new(&previous, &next), &flavour);
+        let parent = db
+            .table_pairs()
+            .find(|pair| pair.previous().name() == "Parent")
+            .unwrap()
+            .table_ids();
+        // Oracle currently does not request RedefineTables itself. Exercise the
+        // differ invariant explicitly if a parent redefinition is requested.
+        db.tables_to_redefine.insert(parent);
+        let mut steps = Vec::new();
+        let recreated_foreign_keys = push_dropped_index_steps(&mut steps, &db);
+        push_altered_table_steps(&mut steps, &db, &recreated_foreign_keys);
+        assert_single_recreation(&steps);
+    }
 }

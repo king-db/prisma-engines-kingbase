@@ -1,3 +1,7 @@
+#[cfg(feature = "kingbase-oracle-native")]
+pub mod kingbase_oracle;
+#[cfg(feature = "kingbase-oracle-native")]
+pub use kingbase_oracle::*;
 use quaint_test_setup::Tags;
 
 #[cfg(feature = "mssql")]
@@ -37,3 +41,8 @@ pub trait TestApi {
     async fn create_additional_connection(&self) -> crate::Result<crate::single::Quaint>;
     fn get_name(&mut self) -> String;
 }
+
+#[cfg(feature = "kingbase-mysql-native")]
+pub mod kingbase_mysql;
+#[cfg(feature = "kingbase-mysql-native")]
+pub use kingbase_mysql::*;

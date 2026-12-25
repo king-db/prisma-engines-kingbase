@@ -540,7 +540,7 @@ mod multi_schema {
     #[connector_test(schema(multi_schema_implicit_m2m), db_schemas("shapes", "objects"))]
     async fn implicit_m2m_simple(runner: Runner) -> TestResult<()> {
         let result = runner
-            .query(r#"mutation { createOneFruit(data: { id: 1, loops: { create: [{ id: 11 }, { id: 12 }] }}) { id loops { id } } }"#)
+            .query(r#"mutation { createOneFruit(data: { id: 1, loops: { create: [{ id: 11 }, { id: 12 }] }}) { id loops(orderBy: { id: asc }) { id } } }"#)
             .await?;
         result.assert_success();
         let result = result.to_string();

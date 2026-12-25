@@ -41,7 +41,13 @@ impl TestApi {
             .flat_map(|f| PreviewFeature::parse_opt(f))
             .collect();
 
-        let (admin_conn, connection_string) = if tags.contains(Tags::Postgres) {
+        let (admin_conn, connection_string) = if tags.contains(Tags::KingbaseMysql) {
+            let (_, cs) = tok(args.create_kingbase_mysql_database());
+            (tok(Quaint::new(&cs)).unwrap(), cs)
+        } else if tags.contains(Tags::KingbaseOracle) {
+            let (_, cs) = tok(args.create_kingbase_oracle_database());
+            (tok(Quaint::new(&cs)).unwrap(), cs)
+        } else if tags.contains(Tags::Postgres) {
             let (_, q, cs) = tok(args.create_postgres_database());
             (q, cs)
         } else if tags.contains(Tags::Vitess) {
@@ -196,6 +202,10 @@ impl TestApi {
         };
 
         let mut connector = match &connection_info {
+            ConnectionInfo::Native(NativeConnectionInfo::KingbaseMysql(_)) => SqlSchemaConnector::new_kingbase_mysql(),
+            ConnectionInfo::Native(NativeConnectionInfo::KingbaseOracle(_)) => {
+                SqlSchemaConnector::new_kingbase_oracle()
+            }
             ConnectionInfo::Native(NativeConnectionInfo::Postgres(_)) => {
                 if self.args.provider() == "cockroachdb" {
                     SqlSchemaConnector::new_cockroach()

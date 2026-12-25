@@ -3,6 +3,8 @@
 #![allow(clippy::await_holding_lock)]
 mod cockroachdb;
 pub mod driver_adapters;
+mod kingbase_mysql;
+mod kingbase_oracle;
 mod mongodb;
 mod mssql;
 mod mysql;
@@ -114,6 +116,8 @@ pub async fn setup(prisma_schema: &str, db_schemas: &[&str]) -> ConnectorResult<
         Some(Provider::Postgres) => postgres_setup(url, prisma_schema, db_schemas).await,
         Some(Provider::Cockroach) => cockroach_setup(url, prisma_schema).await,
         Some(Provider::Mysql) => mysql_setup(url, prisma_schema).await,
+        Some(Provider::KingbaseMysql) => kingbase_mysql::kingbase_mysql_setup(url, prisma_schema).await,
+        Some(Provider::KingbaseOracle) => kingbase_oracle::kingbase_oracle_setup(url, prisma_schema).await,
         Some(Provider::Mongo) => mongo_setup(prisma_schema, &url).await,
         Some(Provider::Sqlite) => sqlite_setup(source, url, prisma_schema).await,
         None => unimplemented!("Connector is not supported yet"),
@@ -134,6 +138,8 @@ pub async fn teardown(prisma_schema: &str, db_schemas: &[&str]) -> ConnectorResu
                 SQLITE.provider_name(),
                 MSSQL.provider_name(),
                 MYSQL.provider_name(),
+                KINGBASE_MYSQL.provider_name(),
+                KINGBASE_ORACLE.provider_name(),
                 MONGODB.provider_name(),
                 COCKROACH.provider_name(),
             ]

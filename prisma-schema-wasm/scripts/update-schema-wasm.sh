@@ -6,7 +6,7 @@ set -euo pipefail
 prisma_schema_wasm_dir="./prisma-schema-wasm"
 language_tools="../language-tools/"
 language_tools_server="$language_tools/packages/language-server/"
-language_tools_node="$language_tools_server/node_modules/@prisma/prisma-schema-wasm/"
+language_tools_node="$language_tools_server/node_modules/@prisma-kb/prisma-schema-wasm/"
 
 [ ! -d "$language_tools" ] && echo "language-tools was not found at the same level as engines" && exit 1
 

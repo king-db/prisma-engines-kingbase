@@ -47,6 +47,10 @@ mysql-native = [
     "sql-query-connector/mysql-native",
     "user-facing-errors/mysql-native",
 ]
+kingbase-mysql = ["sql", "sql-query-connector/kingbase-mysql", "psl/kingbase-mysql"]
+kingbase-mysql-native = ["kingbase-mysql", "sql-query-connector/kingbase-mysql-native", "user-facing-errors/kingbase-mysql-native"]
+kingbase-oracle = ["sql", "sql-query-connector/kingbase-oracle", "psl/kingbase-oracle"]
+kingbase-oracle-native = ["kingbase-oracle", "sql-query-connector/kingbase-oracle-native", "user-facing-errors/kingbase-oracle-native"]
 sqlite = ["sql", "sql-query-connector/sqlite", "psl/sqlite"]
 sqlite-native = ["sqlite", "sql-query-connector/sqlite-native"]
 cockroachdb = ["sql", "sql-query-connector/postgresql", "psl/cockroachdb"]
@@ -63,6 +67,8 @@ mssql-native = [
 ]
 driver-adapters = ["sql-query-connector/driver-adapters"]
 all = [
+    "kingbase-mysql-native",
+    "kingbase-oracle-native",
     "mongodb",
     "mysql-native",
     "sqlite-native",

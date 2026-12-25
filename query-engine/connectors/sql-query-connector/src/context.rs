@@ -28,4 +28,8 @@ impl<'a> Context<'a> {
     pub(crate) fn schema_name(&self) -> &str {
         self.connection_info.schema_name()
     }
+
+    pub(crate) fn is_kingbase_oracle(&self) -> bool {
+        self.connection_info.is_kingbase_oracle()
+    }
 }

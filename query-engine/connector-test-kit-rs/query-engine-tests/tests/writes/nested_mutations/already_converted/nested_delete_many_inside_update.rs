@@ -79,7 +79,8 @@ mod delete_many_inside_update {
     }
 
     // "a PM to CM  relation " should "work"
-    #[relation_link_test(on_parent = "ToMany", on_child = "ToMany")]
+    // Unordered query results do not guarantee the order expected by these snapshots.
+    #[relation_link_test(on_parent = "ToMany", on_child = "ToMany", exclude(KingbaseOracle))]
     async fn pm_cm_should_work(runner: &Runner, t: &DatamodelWithParams) -> TestResult<()> {
         let (parent_1, _) = setup_data(runner, t).await?;
 

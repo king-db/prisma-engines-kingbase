@@ -137,7 +137,7 @@ fn evaluate_data_loss_with_past_unapplied_migrations_with_destructive_changes_do
     "#,
     );
 
-    let is_mysql = api.is_mysql();
+    let is_mysql = api.is_mysql() || api.is_kingbase_mysql();
     api.evaluate_data_loss(&directory, dm2.clone())
         .send()
         .assert_warnings(&[if is_mysql {
@@ -274,7 +274,7 @@ fn evaluate_data_loss_maps_warnings_to_the_right_steps(api: TestApi) {
         api.normalize_identifier("Cat")
     );
 
-    let is_postgres = api.is_postgres();
+    let is_postgres = api.is_postgres() || api.is_kingbase_oracle();
 
     #[allow(clippy::bool_to_int_with_if)]
     api.evaluate_data_loss(&directory, dm2)
@@ -338,7 +338,7 @@ fn evaluate_data_loss_multi_file_maps_warnings_to_the_right_steps(api: TestApi) 
         api.normalize_identifier("Cat")
     );
 
-    let is_postgres = api.is_postgres();
+    let is_postgres = api.is_postgres() || api.is_kingbase_oracle();
 
     #[allow(clippy::bool_to_int_with_if)]
     api.evaluate_data_loss_multi_file(&directory, &[("schema_a", &schema_a), ("schema_b", schema_b)])

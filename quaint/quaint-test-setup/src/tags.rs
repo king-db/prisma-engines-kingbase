@@ -3,6 +3,8 @@ use std::{error::Error as StdError, str::FromStr};
 
 bitflags! {
     pub struct Tags: u8 {
+        const KINGBASE_ORACLE = 0b10000000;
+        const KINGBASE_MYSQL = 0b01000000;
         const POSTGRES      = 0b00000001;
         const SQLITE        = 0b00000010;
         const MSSQL         = 0b00000100;
@@ -39,10 +41,15 @@ impl FromStr for Tags {
 }
 
 /// All the tags, sorted by name.
-fn tag_names<'a>() -> [(&'a str, Tags); 7] {
+fn tag_names<'a>() -> [(&'a str, Tags); 9] {
     [
+        ("kingbase-mysql", Tags::KINGBASE_MYSQL),
+        ("kingbase-oracle", Tags::KINGBASE_ORACLE),
         ("mssql", Tags::MSSQL),
-        ("mysql", Tags::MYSQL5_7 | Tags::MYSQL8 | Tags::MYSQL_MARIADB),
+        (
+            "mysql",
+            Tags::MYSQL5_7 | Tags::MYSQL8 | Tags::MYSQL_MARIADB | Tags::KINGBASE_MYSQL,
+        ),
         ("mysql5_7", Tags::MYSQL5_7),
         ("mysql8", Tags::MYSQL8),
         ("mysql_mariadb", Tags::MYSQL_MARIADB),

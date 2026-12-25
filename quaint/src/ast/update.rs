@@ -149,7 +149,12 @@ impl<'a> Update<'a> {
     /// # Ok(())
     /// # }
     /// ```
-    #[cfg(any(feature = "postgresql", feature = "sqlite", feature = "mysql"))]
+    #[cfg(any(
+        feature = "postgresql",
+        feature = "sqlite",
+        feature = "mysql",
+        feature = "kingbase-oracle"
+    ))]
     pub fn returning<K, I>(mut self, columns: I) -> Self
     where
         K: Into<Column<'a>>,

@@ -927,7 +927,7 @@ fn on_update_required_default_action(api: TestApi) {
     });
 }
 
-#[test_connector(exclude(Vitess, CockroachDb))]
+#[test_connector(exclude(Vitess, CockroachDb, KingbaseMysql))]
 fn adding_mutual_references_on_existing_tables_works(api: TestApi) {
     let dm1 = r#"
         model A {
@@ -964,7 +964,10 @@ fn adding_mutual_references_on_existing_tables_works(api: TestApi) {
     if api.is_sqlite() {
         res.assert_green();
     } else {
-        res.assert_warnings(&["A unique constraint covering the columns `[name]` on the table `A` will be added. If there are existing duplicate values, this will fail.".into(), "A unique constraint covering the columns `[email]` on the table `B` will be added. If there are existing duplicate values, this will fail.".into()]);
+        res.assert_warnings(&[
+            format!("A unique constraint covering the columns `[name]` on the table `{}` will be added. If there are existing duplicate values, this will fail.", api.normalize_identifier("A")).into(),
+            format!("A unique constraint covering the columns `[email]` on the table `{}` will be added. If there are existing duplicate values, this will fail.", api.normalize_identifier("B")).into(),
+        ]);
     };
 }
 

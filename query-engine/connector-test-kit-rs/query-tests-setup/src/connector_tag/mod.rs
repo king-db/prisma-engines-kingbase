@@ -1,5 +1,7 @@
 mod cockroachdb;
 mod js;
+mod kingbase_mysql;
+mod kingbase_oracle;
 mod mongodb;
 mod mysql;
 mod postgres;
@@ -7,12 +9,16 @@ mod sql_server;
 mod sqlite;
 mod vitess;
 
+pub use kingbase_mysql::KingbaseMysqlVersion;
+pub use kingbase_oracle::KingbaseOracleVersion;
 pub use mysql::MySqlVersion;
 pub use sqlite::SqliteVersion;
 pub use vitess::VitessVersion;
 
 pub(crate) use cockroachdb::*;
 pub(crate) use js::*;
+pub(crate) use kingbase_mysql::*;
+pub(crate) use kingbase_oracle::*;
 pub(crate) use mongodb::*;
 pub(crate) use mysql::*;
 pub(crate) use postgres::*;
@@ -138,6 +144,11 @@ pub(crate) fn connection_string(
                 None => unreachable!("A versioned connector must have a concrete version to run."),
             }
         }
+        ConnectorVersion::KingbaseMysql(Some(_)) => kingbase_connection_string("kingbase-mysql", database),
+        ConnectorVersion::KingbaseOracle(Some(_)) => kingbase_connection_string("kingbase-oracle", database),
+        ConnectorVersion::KingbaseMysql(None) | ConnectorVersion::KingbaseOracle(None) => {
+            unreachable!("A versioned connector must have a concrete version to run.")
+        }
         ConnectorVersion::MySql(v) => match v {
             Some(MySqlVersion::V5_6) if is_ci => format!("mysql://root:prisma@test-db-mysql-5-6:3306/{database}"),
             Some(MySqlVersion::V5_7) if is_ci => format!("mysql://root:prisma@test-db-mysql-5-7:3306/{database}"),
@@ -219,6 +230,26 @@ pub(crate) fn connection_string(
     }
 }
 
+fn kingbase_connection_string(provider: &str, database: &str) -> String {
+    use std::hash::{Hash, Hasher};
+    let key = if provider == "kingbase-mysql" {
+        "TEST_KINGBASE_MYSQL"
+    } else {
+        "TEST_KINGBASE_ORACLE"
+    };
+    let base_url = std::env::var(key).unwrap_or_else(|_| panic!("{key} must be set for KES query tests"));
+    let mut url = url::Url::parse(&base_url).expect("Invalid KES test URL");
+    assert!(matches!(
+        (provider, url.scheme()),
+        ("kingbase-mysql", "kingbase-mysql" | "kingbase") | ("kingbase-oracle", "kingbase-oracle")
+    ));
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    database.hash(&mut hash);
+    let prefix: String = database.chars().filter(char::is_ascii).take(38).collect();
+    url.set_path(&format!("/v5qe_{prefix}_{:016x}", hash.finish()));
+    url.to_string()
+}
+
 pub type ConnectorTag = &'static (dyn ConnectorTagInterface + Send + Sync);
 
 #[derive(Debug, Clone)]
@@ -226,6 +257,8 @@ pub enum ConnectorVersion {
     SqlServer(Option<SqlServerVersion>),
     Postgres(Option<PostgresVersion>),
     MySql(Option<MySqlVersion>),
+    KingbaseMysql(Option<KingbaseMysqlVersion>),
+    KingbaseOracle(Option<KingbaseOracleVersion>),
     MongoDb(Option<MongoDbVersion>),
     Sqlite(Option<SqliteVersion>),
     CockroachDb(Option<CockroachDbVersion>),
@@ -239,6 +272,8 @@ impl ConnectorVersion {
             (Self::SqlServer(None), Self::SqlServer(_))
                 | (Self::Postgres(None), Self::Postgres(_))
                 | (Self::MySql(None), Self::MySql(_))
+                | (Self::KingbaseMysql(None), Self::KingbaseMysql(_))
+                | (Self::KingbaseOracle(None), Self::KingbaseOracle(_))
                 | (Self::MongoDb(None), Self::MongoDb(_))
                 | (Self::Sqlite(None), Self::Sqlite(_))
                 | (Self::CockroachDb(None), Self::CockroachDb(_))
@@ -260,12 +295,18 @@ impl ConnectorVersion {
             (SqlServer(a), SqlServer(b)) => versions_match(a, b),
             (Postgres(a), Postgres(b)) => versions_match(a, b),
             (MySql(a), MySql(b)) => versions_match(a, b),
+            (KingbaseMysql(a), KingbaseMysql(b)) => versions_match(a, b),
+            (KingbaseOracle(a), KingbaseOracle(b)) => versions_match(a, b),
             (MongoDb(a), MongoDb(b)) => versions_match(a, b),
             (CockroachDb(a), CockroachDb(b)) => versions_match(a, b),
             (Vitess(a), Vitess(b)) => versions_match(a, b),
             (Sqlite(a), Sqlite(b)) => versions_match(a, b),
 
-            (MongoDb(..), _)
+            (KingbaseMysql(..), _)
+            | (_, KingbaseMysql(..))
+            | (KingbaseOracle(..), _)
+            | (_, KingbaseOracle(..))
+            | (MongoDb(..), _)
             | (_, MongoDb(..))
             | (SqlServer(..), _)
             | (_, SqlServer(..))
@@ -298,7 +339,9 @@ impl ConnectorVersion {
     /// will use. i.e. if it's a WASM connector, the default, not overridable one. Otherwise the one
     /// as seen by the test binary (which will be the same as the engine exercised)
     pub fn max_bind_values(&self) -> Option<usize> {
-        if self.is_wasm() {
+        if matches!(self, Self::KingbaseMysql(_) | Self::KingbaseOracle(_)) {
+            Some(self.sql_family().unwrap().max_bind_values().min(i16::MAX as usize))
+        } else if self.is_wasm() {
             self.sql_family().map(|f| f.default_max_bind_values())
         } else {
             self.sql_family().map(|f| f.max_bind_values())
@@ -310,7 +353,8 @@ impl ConnectorVersion {
         match self {
             Self::SqlServer(_) => Some(SqlFamily::Mssql),
             Self::Postgres(_) => Some(SqlFamily::Postgres),
-            Self::MySql(_) => Some(SqlFamily::Mysql),
+            Self::MySql(_) | Self::KingbaseMysql(_) => Some(SqlFamily::Mysql),
+            Self::KingbaseOracle(_) => Some(SqlFamily::KingbaseOracle),
             Self::Sqlite(_) => Some(SqlFamily::Sqlite),
             Self::CockroachDb(_) => Some(SqlFamily::Postgres),
             Self::Vitess(_) => Some(SqlFamily::Mysql),
@@ -361,6 +405,8 @@ impl fmt::Display for ConnectorVersion {
                 None => "Vitess (unknown)".to_string(),
             },
             Self::CockroachDb(_) => "CockroachDB".to_string(),
+            Self::KingbaseMysql(v) => format!("Kingbase MySQL ({v:?})"),
+            Self::KingbaseOracle(v) => format!("Kingbase Oracle ({v:?})"),
         };
 
         write!(f, "{printable}")
@@ -424,6 +470,12 @@ impl TryFrom<(&str, Option<&str>)> for ConnectorVersion {
             "cockroachdb" => ConnectorVersion::CockroachDb(version.map(CockroachDbVersion::try_from).transpose()?),
             "postgres" => ConnectorVersion::Postgres(version.map(PostgresVersion::try_from).transpose()?),
             "mysql" => ConnectorVersion::MySql(version.map(MySqlVersion::try_from).transpose()?),
+            "kingbase-mysql" | "kingbasemysql" | "kingbase" => {
+                ConnectorVersion::KingbaseMysql(version.map(KingbaseMysqlVersion::try_from).transpose()?)
+            }
+            "kingbase-oracle" | "kingbaseoracle" => {
+                ConnectorVersion::KingbaseOracle(version.map(KingbaseOracleVersion::try_from).transpose()?)
+            }
             "mongodb" => ConnectorVersion::MongoDb(version.map(MongoDbVersion::try_from).transpose()?),
             "vitess" => ConnectorVersion::Vitess(version.map(|v| v.parse()).transpose()?),
             _ => return Err(TestError::parse_error(format!("Unknown connector tag `{connector}`"))),
@@ -435,6 +487,30 @@ impl TryFrom<(&str, Option<&str>)> for ConnectorVersion {
 mod tests {
     use crate::connector_tag::{PostgresConnectorTag, PostgresVersion};
     use crate::{ConnectorTag, ConnectorVersion};
+
+    #[test]
+    fn kingbase_tags_are_independent_of_mysql_and_postgres() {
+        use super::*;
+        let mysql = ConnectorVersion::try_from(("KingbaseMysql", Some("r3"))).unwrap();
+        let oracle = ConnectorVersion::try_from(("KingbaseOracle", Some("r2"))).unwrap();
+        assert!(mysql.matches_pattern(&ConnectorVersion::KingbaseMysql(None)));
+        assert!(oracle.matches_pattern(&ConnectorVersion::KingbaseOracle(None)));
+        assert!(!mysql.matches_pattern(&ConnectorVersion::MySql(None)));
+        assert!(!oracle.matches_pattern(&ConnectorVersion::Postgres(None)));
+        assert!(!mysql.matches_pattern(&oracle));
+        assert_eq!(mysql.max_bind_values(), Some(i16::MAX as usize));
+        assert_eq!(oracle.max_bind_values(), Some(i16::MAX as usize));
+        assert!(ConnectorVersion::try_from(("KingbaseMysql", Some("r2"))).is_err());
+        assert!(ConnectorVersion::try_from(("KingbaseOracle", Some("r3"))).is_err());
+        assert_eq!(
+            KingbaseMysqlConnectorTag.capabilities(),
+            psl::builtin_connectors::KINGBASE_MYSQL.capabilities()
+        );
+        assert_eq!(
+            KingbaseOracleConnectorTag.capabilities(),
+            psl::builtin_connectors::KINGBASE_ORACLE.capabilities()
+        );
+    }
 
     #[test]
     #[rustfmt::skip]

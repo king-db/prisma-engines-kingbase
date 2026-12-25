@@ -49,9 +49,11 @@ impl Connector for Js {
 
     fn name(&self) -> &'static str {
         match self.connection_info.sql_family() {
+            #[cfg(feature = "kingbase-oracle")]
+            SqlFamily::KingbaseOracle => "kingbase-oracle",
             #[cfg(feature = "postgresql")]
             SqlFamily::Postgres => "postgresql",
-            #[cfg(feature = "mysql")]
+            #[cfg(any(feature = "mysql", feature = "kingbase-mysql"))]
             SqlFamily::Mysql => "mysql",
             #[cfg(feature = "sqlite")]
             SqlFamily::Sqlite => "sqlite",

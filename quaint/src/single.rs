@@ -10,7 +10,7 @@ use std::{fmt, sync::Arc};
 #[cfg(feature = "sqlite-native")]
 use std::convert::TryFrom;
 
-#[cfg(native)]
+#[cfg(feature = "sqlite-native")]
 use crate::connector::NativeConnectionInfo;
 
 /// The main entry point and an abstraction over a database connection.
@@ -132,6 +132,16 @@ impl Quaint {
     #[allow(unreachable_code)]
     pub async fn new(url_str: &str) -> crate::Result<Self> {
         let inner = match url_str {
+            #[cfg(feature = "kingbase-oracle-native")]
+            s if s.starts_with("kingbase-oracle:") => {
+                let url = connector::KingbaseOracleUrl::new(url::Url::parse(s)?)?;
+                Arc::new(connector::KingbaseOracle::new(url).await?) as Arc<dyn Queryable>
+            }
+            #[cfg(feature = "kingbase-mysql-native")]
+            s if s.starts_with("kingbase-mysql:") || s.starts_with("kingbase:") => {
+                let url = connector::KingbaseMysqlUrl::new(url::Url::parse(s)?)?;
+                Arc::new(connector::KingbaseMysql::new(url).await?) as Arc<dyn Queryable>
+            }
             #[cfg(feature = "sqlite-native")]
             s if s.starts_with("file") => {
                 let params = connector::SqliteParams::try_from(s)?;

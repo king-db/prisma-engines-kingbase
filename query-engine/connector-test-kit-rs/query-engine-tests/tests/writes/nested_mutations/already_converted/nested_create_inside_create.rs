@@ -195,7 +195,8 @@ mod create_inside_create {
     }
 
     // "a PM to CM relation should work"
-    #[relation_link_test(on_parent = "ToMany", on_child = "ToMany")]
+    // Unordered query results do not guarantee the order expected by these snapshots.
+    #[relation_link_test(on_parent = "ToMany", on_child = "ToMany", exclude(KingbaseOracle))]
     async fn pm_cm(runner: &Runner, _t: &DatamodelWithParams) -> TestResult<()> {
         insta::assert_snapshot!(
           run_query!(runner, r#"mutation {

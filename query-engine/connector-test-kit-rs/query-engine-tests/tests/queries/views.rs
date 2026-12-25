@@ -140,9 +140,13 @@ mod views {
         match runner.connector_version() {
             ConnectorVersion::Postgres(_)
             | ConnectorVersion::CockroachDb(_)
+            | ConnectorVersion::KingbaseOracle(_)
              => {
                 r#"CREATE VIEW "TestView" AS SELECT "TestModel".id, "TestModel"."firstName", "TestModel"."lastName", CONCAT("TestModel"."firstName", ' ', "TestModel"."lastName") as "fullName" From "TestModel""#.to_owned()
             }
+            ConnectorVersion::KingbaseMysql(_) => {
+                r#"CREATE VIEW `TestView` AS SELECT `TestModel`.*, CONCAT(`TestModel`.`firstName`, ' ', `TestModel`.`lastName`) AS `fullName` FROM `TestModel`"#.to_owned()
+            },
             ConnectorVersion::MySql(_) | ConnectorVersion::Vitess(_)
              => {
               r#"CREATE VIEW TestView AS SELECT TestModel.*, CONCAT(TestModel.firstName, ' ', TestModel.lastName) AS "fullName" FROM TestModel"#.to_owned()

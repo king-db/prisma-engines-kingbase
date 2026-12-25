@@ -5,6 +5,8 @@ fn main() {
         native: {
             any(
                 feature = "mssql-native",
+                feature = "kingbase-mysql-native",
+                feature = "kingbase-oracle-native",
                 feature = "mysql-native",
                 feature = "postgresql-native",
                 feature = "sqlite-native"

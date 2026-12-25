@@ -1,8 +1,8 @@
-# @prisma/prisma-schema-wasm
+# @prisma-kb/prisma-schema-wasm
 
 [![Publish pipeline](https://github.com/prisma/prisma-engines/actions/workflows/publish-prisma-schema-wasm.yml/badge.svg)](https://github.com/prisma/prisma-engines/actions/workflows/publish-prisma-schema-wasm.yml)
-[![npm package](https://img.shields.io/npm/v/@prisma/prisma-schema-wasm/latest)](https://www.npmjs.com/package/@prisma/prisma-schema-wasm)
-[![install size](https://packagephobia.com/badge?p=@prisma/prisma-schema-wasm)](https://packagephobia.com/result?p=@prisma/prisma-schema-wasm)
+[![npm package](https://img.shields.io/npm/v/@prisma-kb/prisma-schema-wasm/latest)](https://www.npmjs.com/package/@prisma-kb/prisma-schema-wasm)
+[![install size](https://packagephobia.com/badge?p=@prisma-kb/prisma-schema-wasm)](https://packagephobia.com/result?p=@prisma-kb/prisma-schema-wasm)
 
 This directory only contains build logic to package the `prisma-fmt` engine
 into a Node package as a WASM module. All the functionality is implemented in
@@ -13,7 +13,7 @@ The published NPM package is internal to Prisma. Its API will break without prio
 ## Example
 
 ```bash
-node -e "const prismaSchema = require('@prisma/prisma-schema-wasm'); console.log(prismaSchema.version())"
+node -e "const prismaSchema = require('@prisma-kb/prisma-schema-wasm'); console.log(prismaSchema.version())"
 ```
 
 ## Components

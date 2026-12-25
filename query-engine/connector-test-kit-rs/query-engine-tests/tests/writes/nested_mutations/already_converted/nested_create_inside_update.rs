@@ -379,7 +379,8 @@ mod create_inside_update {
     }
 
     // "a PM to CM  relation with the children already in a relation" should "be disconnectable through a nested mutation by unique"
-    #[relation_link_test(on_parent = "ToMany", on_child = "ToMany")]
+    // Unordered query results do not guarantee the order expected by these snapshots.
+    #[relation_link_test(on_parent = "ToMany", on_child = "ToMany", exclude(KingbaseOracle))]
     async fn pm_cm_child_in_rel_disconnect(runner: &Runner, t: &DatamodelWithParams) -> TestResult<()> {
         let parent = t.parent().parse(
             run_query_json!(

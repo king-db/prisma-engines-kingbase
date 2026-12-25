@@ -233,29 +233,36 @@ mod chunking {
     }
 
     async fn create_test_data(runner: &Runner) -> TestResult<()> {
+        // Oracle treats empty strings as NULL, while this fixture requires text.
+        let text = if matches!(runner.connector_version(), ConnectorVersion::KingbaseOracle(_)) {
+            "chunking"
+        } else {
+            ""
+        };
+
         create_a(
             runner,
-            r#"{ id: 1, text: "", b: { create: { id: 1 }} c: { create: { id: 1 }} }"#,
+            &format!(r#"{{ id: 1, text: "{text}", b: {{ create: {{ id: 1 }}}} c: {{ create: {{ id: 1 }}}} }}"#),
         )
         .await?;
         create_a(
             runner,
-            r#"{ id: 2, text: "", b: { connect: { id: 1 }} c: { create: { id: 2 }} }"#,
+            &format!(r#"{{ id: 2, text: "{text}", b: {{ connect: {{ id: 1 }}}} c: {{ create: {{ id: 2 }}}} }}"#),
         )
         .await?;
         create_a(
             runner,
-            r#"{ id: 3, text: "", b: { create: { id: 3 }} c: { create: { id: 3 }} }"#,
+            &format!(r#"{{ id: 3, text: "{text}", b: {{ create: {{ id: 3 }}}} c: {{ create: {{ id: 3 }}}} }}"#),
         )
         .await?;
         create_a(
             runner,
-            r#"{ id: 4, text: "", b: { create: { id: 4 }} c: { create: { id: 4 }} }"#,
+            &format!(r#"{{ id: 4, text: "{text}", b: {{ create: {{ id: 4 }}}} c: {{ create: {{ id: 4 }}}} }}"#),
         )
         .await?;
         create_a(
             runner,
-            r#"{ id: 5, text: "", b: { create: { id: 5 }} c: { create: { id: 5 }} }"#,
+            &format!(r#"{{ id: 5, text: "{text}", b: {{ create: {{ id: 5 }}}} c: {{ create: {{ id: 5 }}}} }}"#),
         )
         .await?;
 

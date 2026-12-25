@@ -495,14 +495,30 @@ pub(crate) async fn execute_raw(
     conn: &dyn Queryable,
     features: psl::PreviewFeatures,
     inputs: HashMap<String, PrismaValue>,
+    family: SqlFamily,
 ) -> crate::Result<usize> {
-    let value = conn.raw_count(inputs, features).await?;
+    let value = conn
+        .raw_count(inputs, features, raw_parameter_converter(family))
+        .await?;
 
     Ok(value)
 }
 
 /// Execute a plain SQL query with the given parameters, returning the answer as
 /// a JSON `Value`.
-pub(crate) async fn query_raw(conn: &dyn Queryable, inputs: HashMap<String, PrismaValue>) -> crate::Result<RawJson> {
-    Ok(conn.raw_json(inputs).await?)
+pub(crate) async fn query_raw(
+    conn: &dyn Queryable,
+    inputs: HashMap<String, PrismaValue>,
+    family: SqlFamily,
+) -> crate::Result<RawJson> {
+    Ok(conn.raw_json(inputs, raw_parameter_converter(family)).await?)
+}
+
+fn raw_parameter_converter(family: SqlFamily) -> crate::query_ext::RawParameterConverter {
+    #[cfg(feature = "kingbase-oracle-native")]
+    if matches!(family, SqlFamily::KingbaseOracle) {
+        return crate::database::native::kingbase_oracle::convert_raw_parameter;
+    }
+    let _ = family;
+    convert_lossy
 }

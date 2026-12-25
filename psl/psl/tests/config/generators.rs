@@ -454,3 +454,27 @@ fn engine_type_must_be_a_string() {
 
     expect.assert_eq(&error);
 }
+
+#[test]
+fn kingbase_datasources_preserve_v5_generator_configuration() {
+    let generator = "generator js {\n provider = \"prisma-client-js\"\n output = \"../generated/client\"\n engineType = \"library\"\n previewFeatures = [\"relationJoins\"]\n}";
+    let expected = psl::generators_to_json(&parse_configuration(generator).generators);
+    for provider in ["kingbase-mysql", "kingbase-oracle"] {
+        let source = format!(
+            "datasource db {{\n provider = \"{provider}\"\n url = \"{provider}://localhost/prisma\"\n}}\n{generator}"
+        );
+        let config = parse_configuration(&source);
+        assert_eq!(psl::generators_to_json(&config.generators), expected);
+    }
+}
+
+#[test]
+fn kingbase_datasources_accept_empty_preview_feature_arrays() {
+    for provider in ["kingbase-mysql", "kingbase-oracle"] {
+        for features in ["[]", "[   ]"] {
+            let source = format!("datasource db {{\n provider = \"{provider}\"\n url = \"{provider}://localhost/prisma\"\n}}\ngenerator js {{\n provider = \"prisma-client-js\"\n previewFeatures = {features}\n}}");
+            let config = parse_configuration(&source);
+            assert!(config.generators[0].preview_features.as_ref().unwrap().is_empty());
+        }
+    }
+}

@@ -1,0 +1,16 @@
+generator client {
+  provider        = "prisma-client-js"
+  previewFeatures = ["fullTextIndex"]
+}
+
+datasource db {
+  provider = "kingbase-mysql"
+  url = "kingbase-mysql://localhost/prisma"
+}
+
+model Blog {
+  id      Int    @unique
+  content String
+  title   String
+  @@fulltext([content, title])
+}

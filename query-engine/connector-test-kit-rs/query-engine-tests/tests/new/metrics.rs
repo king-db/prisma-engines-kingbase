@@ -35,9 +35,9 @@ mod metrics {
             SqlServer(_) => assert_eq!(total_queries, 10),
             MongoDb(_) => assert_eq!(total_queries, 5),
             CockroachDb(_) => assert_eq!(total_queries, 2),
-            MySql(_) => assert_eq!(total_queries, 9),
+            MySql(_) | KingbaseMysql(_) => assert_eq!(total_queries, 9),
             Vitess(_) => assert_eq!(total_queries, 9),
-            Postgres(_) => assert_eq!(total_queries, 2),
+            Postgres(_) | KingbaseOracle(_) => assert_eq!(total_queries, 2),
         }
 
         assert_eq!(total_operations, 2);

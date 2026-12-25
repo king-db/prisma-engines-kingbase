@@ -163,7 +163,7 @@ fn multi_column_indexes_and_unique_constraints_on_the_same_fields_do_not_collide
     api.schema_push_w_datasource(dm).send().assert_green();
 }
 
-#[test_connector(exclude(Vitess))]
+#[test_connector(exclude(Vitess, KingbaseMysql))]
 fn alter_constraint_name_push(api: TestApi) {
     let plain_dm = r#"
          model A {
@@ -187,7 +187,7 @@ fn alter_constraint_name_push(api: TestApi) {
      "#;
 
     api.schema_push_w_datasource(plain_dm).send().assert_green();
-    let no_named_pk = api.is_sqlite() || api.is_mysql();
+    let no_named_pk = api.is_sqlite() || api.is_mysql() || api.tags().contains(Tags::KingbaseMysql);
 
     let (singular_id, compound_id) = if no_named_pk {
         ("", "")

@@ -75,7 +75,8 @@ mod create {
     }
 
     // "A Create Mutation" should "create and return item with empty string"
-    #[connector_test]
+    // KES Oracle converts empty strings to NULL.
+    #[connector_test(exclude(KingbaseOracle))]
     async fn return_item_empty_str(runner: Runner) -> TestResult<()> {
         insta::assert_snapshot!(
           run_query!(&runner, r#"mutation {

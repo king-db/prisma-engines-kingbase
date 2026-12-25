@@ -61,6 +61,19 @@ fn connector_for_connection_string(
             connector.set_params(params)?;
             Ok(Box::new(connector))
         }
+        Some("kingbase") | Some("kingbase-mysql") | Some("kingbase-oracle") => {
+            let mut connector = if connection_string.starts_with("kingbase-oracle:") {
+                SqlSchemaConnector::new_kingbase_oracle()
+            } else {
+                SqlSchemaConnector::new_kingbase_mysql()
+            };
+            connector.set_params(ConnectorParams {
+                connection_string,
+                preview_features,
+                shadow_database_connection_string,
+            })?;
+            Ok(Box::new(connector))
+        }
         Some("mysql") => {
             let params = ConnectorParams {
                 connection_string,
@@ -157,6 +170,8 @@ fn connector_for_provider(provider: &str) -> CoreResult<Box<dyn schema_connector
                 shadow_database_connection_string: None,
             }))),
             Flavour::Sqlserver => Ok(Box::new(SqlSchemaConnector::new_mssql())),
+            Flavour::KingbaseMysql => Ok(Box::new(SqlSchemaConnector::new_kingbase_mysql())),
+            Flavour::KingbaseOracle => Ok(Box::new(SqlSchemaConnector::new_kingbase_oracle())),
             Flavour::Mysql => Ok(Box::new(SqlSchemaConnector::new_mysql())),
             Flavour::Postgres => Ok(Box::new(SqlSchemaConnector::new_postgres())),
             Flavour::Sqlite => Ok(Box::new(SqlSchemaConnector::new_sqlite())),

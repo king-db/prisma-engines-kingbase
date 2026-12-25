@@ -4,12 +4,18 @@ mod js;
 mod transaction;
 
 #[cfg(any(
+    feature = "kingbase-mysql-native",
+    feature = "kingbase-oracle-native",
     feature = "mssql-native",
     feature = "mysql-native",
     feature = "postgresql-native",
     feature = "sqlite-native"
 ))]
 pub(crate) mod native {
+    #[cfg(feature = "kingbase-mysql-native")]
+    pub(crate) mod kingbase_mysql;
+    #[cfg(feature = "kingbase-oracle-native")]
+    pub(crate) mod kingbase_oracle;
     #[cfg(feature = "mssql")]
     pub(crate) mod mssql;
     #[cfg(feature = "mysql")]
@@ -33,6 +39,11 @@ pub use native::mssql::*;
 
 #[cfg(feature = "mysql-native")]
 pub use native::mysql::*;
+
+#[cfg(feature = "kingbase-mysql-native")]
+pub use native::kingbase_mysql::*;
+#[cfg(feature = "kingbase-oracle-native")]
+pub use native::kingbase_oracle::*;
 
 #[cfg(feature = "postgresql-native")]
 pub use native::postgresql::*;

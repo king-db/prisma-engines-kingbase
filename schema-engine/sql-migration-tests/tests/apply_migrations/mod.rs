@@ -336,6 +336,7 @@ fn migrations_should_fail_when_the_script_is_invalid(api: TestApi) {
             error_code = match api.tags() {
                 t if t.contains(Tags::Vitess) => 1105,
                 t if t.contains(Tags::Mysql) => 1064,
+                t if t.intersects(Tags::KingbaseMysql | Tags::KingbaseOracle) => 42601,
                 t if t.contains(Tags::Mssql) => 102,
                 t if t.contains(Tags::Postgres) => 42601,
                 t if t.contains(Tags::Sqlite) => 1,
@@ -349,6 +350,7 @@ fn migrations_should_fail_when_the_script_is_invalid(api: TestApi) {
                             ^
                     HINT: try \h SELECT
                 "#},
+                t if t.intersects(Tags::KingbaseMysql | Tags::KingbaseOracle) => "ERROR:",
                 t if t.contains(Tags::Vitess) => "syntax error at position 10",
                 t if t.contains(Tags::Mariadb) => "You have an error in your SQL syntax; check the manual that corresponds to your MariaDB server version for the right syntax to use near \'^.^)_n\' at line 1",
                 t if t.contains(Tags::Mysql) => "You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use near \'^.^)_n\' at line 1",
@@ -360,8 +362,14 @@ fn migrations_should_fail_when_the_script_is_invalid(api: TestApi) {
         );
 
         assert_eq!(error.error_code, ApplyMigrationError::ERROR_CODE);
+        // KES localizes the parser message; keep the complete stable error prefix.
+        let expected_error_message = if api.is_kingbase_mysql() || api.is_kingbase_oracle() {
+            expected_error_message.trim_end()
+        } else {
+            &expected_error_message
+        };
         assert!(
-            error.message.starts_with(&expected_error_message),
+            error.message.starts_with(expected_error_message),
             "Actual:\n{}\n\nExpected:\n{}",
             error.message,
             expected_error_message

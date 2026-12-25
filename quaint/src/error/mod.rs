@@ -251,7 +251,11 @@ impl From<std::io::Error> for Error {
 }
 
 impl ErrorKind {
-    #[cfg(feature = "mysql-native")]
+    #[cfg(any(
+        feature = "mysql-native",
+        feature = "kingbase-mysql-native",
+        feature = "kingbase-oracle-native"
+    ))]
     pub(crate) fn value_out_of_range(msg: impl Into<String>) -> Self {
         Self::ValueOutOfRange { message: msg.into() }
     }

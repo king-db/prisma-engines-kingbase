@@ -3,6 +3,8 @@
 #![deny(rust_2018_idioms, unsafe_code)]
 #![allow(clippy::derive_partial_eq_without_eq)]
 
+pub mod kingbase_mysql;
+pub mod kingbase_oracle;
 pub mod mssql;
 pub mod mysql;
 pub mod postgres;

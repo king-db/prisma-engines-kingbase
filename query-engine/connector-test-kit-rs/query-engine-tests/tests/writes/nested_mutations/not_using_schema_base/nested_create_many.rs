@@ -108,7 +108,8 @@ mod nested_create_many {
 
     // "Nested createMany" should "not error on duplicates with skipDuplicates true"
     // TODO(dom): Not working for mongo
-    #[connector_test(exclude(Sqlite, SqlServer, MongoDb))]
+    // KES Oracle does not expose CreateSkipDuplicates.
+    #[connector_test(exclude(Sqlite, SqlServer, MongoDb, KingbaseOracle))]
     async fn no_error_on_dups_when_skip_dups(runner: Runner) -> TestResult<()> {
         insta::assert_snapshot!(
           run_query!(&runner, r#"mutation {

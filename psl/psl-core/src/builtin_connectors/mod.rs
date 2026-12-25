@@ -13,6 +13,15 @@ pub use mysql_datamodel_connector::MySqlType;
 #[cfg(feature = "postgresql")]
 pub use postgres_datamodel_connector::{PostgresDatasourceProperties, PostgresType};
 
+#[cfg(feature = "kingbase-mysql")]
+mod kingbase_mysql_datamodel_connector;
+#[cfg(feature = "kingbase-oracle")]
+mod kingbase_oracle_datamodel_connector;
+#[cfg(feature = "kingbase-mysql")]
+pub use kingbase_mysql_datamodel_connector::KingbaseMySqlType;
+#[cfg(feature = "kingbase-oracle")]
+pub use kingbase_oracle_datamodel_connector::{KingbaseOracleNumberArguments, KingbaseOracleType};
+
 mod capabilities_support;
 #[cfg(feature = "mongodb")]
 mod mongodb;
@@ -48,7 +57,18 @@ pub const MSSQL: &'static dyn crate::datamodel_connector::Connector =
 #[cfg(feature = "mongodb")]
 pub const MONGODB: &'static dyn crate::datamodel_connector::Connector = &mongodb::MongoDbDatamodelConnector;
 
+#[cfg(feature = "kingbase-mysql")]
+pub const KINGBASE_MYSQL: &'static dyn crate::datamodel_connector::Connector =
+    &kingbase_mysql_datamodel_connector::KingbaseMysqlDatamodelConnector;
+#[cfg(feature = "kingbase-oracle")]
+pub const KINGBASE_ORACLE: &'static dyn crate::datamodel_connector::Connector =
+    &kingbase_oracle_datamodel_connector::KingbaseOracleDatamodelConnector;
+
 pub static BUILTIN_CONNECTORS: ConnectorRegistry<'static> = &[
+    #[cfg(feature = "kingbase-mysql")]
+    KINGBASE_MYSQL,
+    #[cfg(feature = "kingbase-oracle")]
+    KINGBASE_ORACLE,
     #[cfg(feature = "postgresql")]
     POSTGRES,
     #[cfg(feature = "mysql")]

@@ -1050,7 +1050,8 @@ mod order_by_aggr {
 
     // [Nested 2+ Hops] Ordering by m2one2one2m count should "work
     // Regression test for https://github.com/prisma/prisma/issues/22926
-    #[connector_test(schema(nested_m2m_schema))]
+    // Unordered query results do not guarantee the order expected by these snapshots.
+    #[connector_test(schema(nested_m2m_schema), exclude(KingbaseOracle))]
     async fn nested_m2m_count(runner: Runner) -> TestResult<()> {
         // test data
         run_query!(

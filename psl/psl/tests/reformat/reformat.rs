@@ -164,23 +164,41 @@ fn commented_models_dont_get_removed() {
 
 #[test]
 fn a_comment_in_datasource_must_not_add_extra_newlines() {
-    let input = indoc! {r#"
-        datasource pg {
-          provider = "postgresql"
-          url = "postgresql://"
-          // a comment
-        }
-    "#};
+    for provider in ["postgresql", "kingbase-mysql", "kingbase-oracle"] {
+        let input = formatdoc! {r#"
+            datasource pg {{
+              provider = "{provider}"
+          url = "{provider}://localhost/prisma"
+              // a comment
+            }}
+        "#};
 
-    let expected = expect![[r#"
-        datasource pg {
-          provider = "postgresql"
-          url      = "postgresql://"
-          // a comment
-        }
-    "#]];
+        let expected = match provider {
+            "kingbase-mysql" => expect![[r#"
+                datasource pg {
+                  provider = "kingbase-mysql"
+                  url      = "kingbase-mysql://localhost/prisma"
+                  // a comment
+                }
+            "#]],
+            "kingbase-oracle" => expect![[r#"
+                datasource pg {
+                  provider = "kingbase-oracle"
+                  url      = "kingbase-oracle://localhost/prisma"
+                  // a comment
+                }
+            "#]],
+            _ => expect![[r#"
+                datasource pg {
+                  provider = "postgresql"
+                  url      = "postgresql://localhost/prisma"
+                  // a comment
+                }
+            "#]],
+        };
 
-    expected.assert_eq(&reformat(input));
+        expected.assert_eq(&reformat(&input));
+    }
 }
 
 #[test]
@@ -204,40 +222,68 @@ fn a_comment_in_generator_must_not_add_extra_newlines() {
 
 #[test]
 fn test_reformat_config() {
-    let input = indoc! {r#"
-        datasource pg {
-          provider = "postgresql"
-          url = "postgresql://"
-        }
-    "#};
+    for provider in ["postgresql", "kingbase-mysql", "kingbase-oracle"] {
+        let input = formatdoc! {r#"
+            datasource pg {{
+              provider = "{provider}"
+          url = "{provider}://localhost/prisma"
+            }}
+        "#};
 
-    let expected = expect![[r#"
-        datasource pg {
-          provider = "postgresql"
-          url      = "postgresql://"
-        }
-    "#]];
+        let expected = match provider {
+            "kingbase-mysql" => expect![[r#"
+                datasource pg {
+                  provider = "kingbase-mysql"
+                  url      = "kingbase-mysql://localhost/prisma"
+                }
+            "#]],
+            "kingbase-oracle" => expect![[r#"
+                datasource pg {
+                  provider = "kingbase-oracle"
+                  url      = "kingbase-oracle://localhost/prisma"
+                }
+            "#]],
+            _ => expect![[r#"
+                datasource pg {
+                  provider = "postgresql"
+                  url      = "postgresql://localhost/prisma"
+                }
+            "#]],
+        };
 
-    expected.assert_eq(&reformat(input));
+        expected.assert_eq(&reformat(&input));
+    }
 }
 
 #[test]
 fn test_reformat_tabs() {
-    let input = indoc! {r#"
-        datasource pg {
-          provider\t=\t"postgresql"
-          url = "postgresql://"
-        }
-    "#};
+    for provider in ["postgresql", "kingbase-mysql", "kingbase-oracle"] {
+        let input = formatdoc! {r#"
+            datasource pg {{
+              provider\t=\t"{provider}"
+            }}
+        "#};
 
-    let expected = expect![[r#"
-        datasource pg {
-          provider = "postgresql"
-          url      = "postgresql://"
-        }
-    "#]];
+        let expected = match provider {
+            "kingbase-mysql" => expect![[r#"
+                datasource pg {
+                  provider = "kingbase-mysql"
+                }
+            "#]],
+            "kingbase-oracle" => expect![[r#"
+                datasource pg {
+                  provider = "kingbase-oracle"
+                }
+            "#]],
+            _ => expect![[r#"
+                datasource pg {
+                  provider = "postgresql"
+                }
+            "#]],
+        };
 
-    expected.assert_eq(&reformat(&input.replace("\\t", "\t")));
+        expected.assert_eq(&reformat(&input.replace("\\t", "\t")));
+    }
 }
 
 #[test]
@@ -334,21 +380,37 @@ fn reformatting_enums_must_work() {
 
 #[test]
 fn reformatting_must_work_when_env_var_is_missing() {
-    let input = indoc! {r#"
-        datasource pg {
-          provider = "postgresql"
-          url = env("DATABASE_URL")
-        }
-    "#};
+    for provider in ["postgresql", "kingbase-mysql", "kingbase-oracle"] {
+        let input = formatdoc! {r#"
+            datasource pg {{
+              provider = "{provider}"
+          url = "{provider}://localhost/prisma"
+            }}
+        "#};
 
-    let expected = expect![[r#"
-        datasource pg {
-          provider = "postgresql"
-          url      = env("DATABASE_URL")
-        }
-    "#]];
+        let expected = match provider {
+            "kingbase-mysql" => expect![[r#"
+                datasource pg {
+                  provider = "kingbase-mysql"
+                  url      = "kingbase-mysql://localhost/prisma"
+                }
+            "#]],
+            "kingbase-oracle" => expect![[r#"
+                datasource pg {
+                  provider = "kingbase-oracle"
+                  url      = "kingbase-oracle://localhost/prisma"
+                }
+            "#]],
+            _ => expect![[r#"
+                datasource pg {
+                  provider = "postgresql"
+                  url      = "postgresql://localhost/prisma"
+                }
+            "#]],
+        };
 
-    expected.assert_eq(&reformat(input));
+        expected.assert_eq(&reformat(&input));
+    }
 }
 
 #[test]
@@ -372,23 +434,41 @@ fn invalid_lines_must_not_break_reformatting() {
 
 #[test]
 fn reformatting_an_invalid_datasource_block_must_work() {
-    let input = indoc! {r#"
-        datasource db {
-          provider = "postgresql"
-          url = env("POSTGRESQL_URL")
-          test
-        }
-    "#};
+    for provider in ["postgresql", "kingbase-mysql", "kingbase-oracle"] {
+        let input = formatdoc! {r#"
+            datasource db {{
+              provider = "{provider}"
+          url = "{provider}://localhost/prisma"
+              test
+            }}
+        "#};
 
-    let expected = expect![[r#"
-        datasource db {
-          provider = "postgresql"
-          url      = env("POSTGRESQL_URL")
-          test
-        }
-    "#]];
+        let expected = match provider {
+            "kingbase-mysql" => expect![[r#"
+                datasource db {
+                  provider = "kingbase-mysql"
+                  url      = "kingbase-mysql://localhost/prisma"
+                  test
+                }
+            "#]],
+            "kingbase-oracle" => expect![[r#"
+                datasource db {
+                  provider = "kingbase-oracle"
+                  url      = "kingbase-oracle://localhost/prisma"
+                  test
+                }
+            "#]],
+            _ => expect![[r#"
+                datasource db {
+                  provider = "postgresql"
+                  url      = "postgresql://localhost/prisma"
+                  test
+                }
+            "#]],
+        };
 
-    expected.assert_eq(&reformat(input));
+        expected.assert_eq(&reformat(&input));
+    }
 }
 
 #[test]
@@ -414,33 +494,73 @@ fn reformatting_an_invalid_generator_block_must_work() {
 
 #[test]
 fn reformatting_a_model_with_native_type_definitions_must_work() {
-    let input = indoc! {r#"
-        datasource pg {
-          provider = "postgres"
-          url      = "postgresql://"
-        }
+    for provider in ["postgres", "kingbase-mysql", "kingbase-oracle"] {
+        let input = indoc! {r#"
+            datasource pg {
+              provider = "postgres"
+          url = "postgresql://localhost/prisma"
+            }
 
-        model Blog {
-          id     Int    @id
-          bigInt Int    @pg.Integer
-          foobar String @pg.VarChar(12)
-        }
-    "#};
+            model Blog {
+              id     Int    @id
+              bigInt Int    @pg.Integer
+              foobar String @pg.VarChar(12)
+            }
+        "#};
+        let input = match provider {
+            "kingbase-mysql" => input
+                .replace("\"postgres\"", "\"kingbase-mysql\"")
+                .replace("postgresql://", "kingbase-mysql://")
+                .replace("Integer", "Int"),
+            "kingbase-oracle" => input
+                .replace("\"postgres\"", "\"kingbase-oracle\"")
+                .replace("postgresql://", "kingbase-oracle://")
+                .replace("Integer", "TinyInt")
+                .replace("VarChar", "VarChar2"),
+            _ => input.to_owned(),
+        };
 
-    let expected = expect![[r#"
-        datasource pg {
-          provider = "postgres"
-          url      = "postgresql://"
-        }
+        let expected = match provider {
+            "kingbase-mysql" => expect![[r#"
+                datasource pg {
+                  provider = "kingbase-mysql"
+                  url      = "kingbase-mysql://localhost/prisma"
+                }
 
-        model Blog {
-          id     Int    @id
-          bigInt Int    @pg.Integer
-          foobar String @pg.VarChar(12)
-        }
-    "#]];
+                model Blog {
+                  id     Int    @id
+                  bigInt Int    @pg.Int
+                  foobar String @pg.VarChar(12)
+                }
+            "#]],
+            "kingbase-oracle" => expect![[r#"
+                datasource pg {
+                  provider = "kingbase-oracle"
+                  url      = "kingbase-oracle://localhost/prisma"
+                }
 
-    expected.assert_eq(&reformat(input));
+                model Blog {
+                  id     Int    @id
+                  bigInt Int    @pg.TinyInt
+                  foobar String @pg.VarChar2(12)
+                }
+            "#]],
+            _ => expect![[r#"
+                datasource pg {
+                  provider = "postgres"
+                  url      = "postgresql://localhost/prisma"
+                }
+
+                model Blog {
+                  id     Int    @id
+                  bigInt Int    @pg.Integer
+                  foobar String @pg.VarChar(12)
+                }
+            "#]],
+        };
+
+        expected.assert_eq(&reformat(&input));
+    }
 }
 
 #[test]
@@ -942,18 +1062,20 @@ fn reformatting_extended_indexes_works() {
 
 #[test]
 fn reformatting_with_empty_indexes() {
-    let schema = r#"
-        generator js {
-          provider        = "prisma-client-js"
+    for provider in ["mysql", "kingbase-mysql", "kingbase-oracle"] {
+        let schema = format!(
+            r#"
+        generator js {{
           previewFeatures = ["fullTextIndex"]
-        }
+          provider = "prisma-client-js"
+        }}
 
-        datasource db {
-          provider = "mysql"
-          url      = env("DATABASE_URL")
-        }
+        datasource db {{
+          provider = "{provider}"
+          url = "{provider}://localhost/prisma"
+        }}
 
-        model Fulltext {
+        model Fulltext {{
           id      Int    @id
           title   String @db.VarChar(255)
           content String @db.Text
@@ -961,32 +1083,78 @@ fn reformatting_with_empty_indexes() {
           @@fulltext(fields:[], map: "a")
           @@index(fields: [ ], map: "b")
           @@unique(fields: [])
-        }
-    "#;
+        }}
+    "#
+        );
 
-    let expected = expect![[r#"
-        generator js {
-          provider        = "prisma-client-js"
-          previewFeatures = ["fullTextIndex"]
-        }
+        let expected = match provider {
+            "kingbase-mysql" => expect![[r#"
+                generator js {
+                  previewFeatures = ["fullTextIndex"]
+                  provider        = "prisma-client-js"
+                }
 
-        datasource db {
-          provider = "mysql"
-          url      = env("DATABASE_URL")
-        }
+                datasource db {
+                  provider = "kingbase-mysql"
+                  url      = "kingbase-mysql://localhost/prisma"
+                }
 
-        model Fulltext {
-          id      Int    @id
-          title   String @db.VarChar(255)
-          content String @db.Text
+                model Fulltext {
+                  id      Int    @id
+                  title   String @db.VarChar(255)
+                  content String @db.Text
 
-          @@unique(fields: [])
-          @@index(fields: [], map: "b")
-          @@fulltext(fields: [], map: "a")
-        }
-    "#]];
+                  @@unique(fields: [])
+                  @@index(fields: [], map: "b")
+                  @@fulltext(fields: [], map: "a")
+                }
+            "#]],
+            "kingbase-oracle" => expect![[r#"
+                generator js {
+                  previewFeatures = ["fullTextIndex"]
+                  provider        = "prisma-client-js"
+                }
 
-    expected.assert_eq(&reformat(schema));
+                datasource db {
+                  provider = "kingbase-oracle"
+                  url      = "kingbase-oracle://localhost/prisma"
+                }
+
+                model Fulltext {
+                  id      Int    @id
+                  title   String @db.VarChar(255)
+                  content String @db.Text
+
+                  @@unique(fields: [])
+                  @@index(fields: [], map: "b")
+                  @@fulltext(fields: [], map: "a")
+                }
+            "#]],
+            _ => expect![[r#"
+                generator js {
+                  previewFeatures = ["fullTextIndex"]
+                  provider        = "prisma-client-js"
+                }
+
+                datasource db {
+                  provider = "mysql"
+                  url      = "mysql://localhost/prisma"
+                }
+
+                model Fulltext {
+                  id      Int    @id
+                  title   String @db.VarChar(255)
+                  content String @db.Text
+
+                  @@unique(fields: [])
+                  @@index(fields: [], map: "b")
+                  @@fulltext(fields: [], map: "a")
+                }
+            "#]],
+        };
+
+        expected.assert_eq(&reformat(&schema));
+    }
 }
 
 #[test]

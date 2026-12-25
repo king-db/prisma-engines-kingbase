@@ -90,7 +90,7 @@ mod ext_rel_filters {
     }
 
     // MySql is case insensitive and Postgres case sensitive
-    #[connector_test(only(MySQL))]
+    #[connector_test(only(MySQL, KingbaseMysql))]
     async fn mysql_rel1_many_filters(runner: Runner) -> TestResult<()> {
         test_data(&runner).await?;
 
@@ -100,39 +100,39 @@ mod ext_rel_filters {
         );
 
         insta::assert_snapshot!(
-            run_query!(&runner, r#"{ findManyArtist(where: { Albums: { some: { Title: { startsWith: "album" }}}}) { Name }}"#),
+            run_query!(&runner, r#"{ findManyArtist(where: { Albums: { some: { Title: { startsWith: "album" }}}}, orderBy: { ArtistId: asc }) { Name }}"#),
             @r###"{"data":{"findManyArtist":[{"Name":"CompleteArtist"},{"Name":"CompleteArtist2"},{"Name":"CompleteArtistWith2Albums"}]}}"###
         );
 
         insta::assert_snapshot!(
-            run_query!(&runner, r#"{ findManyArtist(where: { Albums: { some: { Title: { startsWith: "t" }}}}) { Name }}"#),
+            run_query!(&runner, r#"{ findManyArtist(where: { Albums: { some: { Title: { startsWith: "t" }}}}, orderBy: { ArtistId: asc }) { Name }}"#),
             @r###"{"data":{"findManyArtist":[{"Name":"ArtistWithOneAlbumWithoutTracks"}]}}"###
         );
 
         insta::assert_snapshot!(
-            run_query!(&runner, r#"{ findManyArtist(where: { Albums: { every: { Title: { contains: "album" }}}}) { Name }}"#),
+            run_query!(&runner, r#"{ findManyArtist(where: { Albums: { every: { Title: { contains: "album" }}}}, orderBy: { ArtistId: asc }) { Name }}"#),
             @r###"{"data":{"findManyArtist":[{"Name":"CompleteArtist"},{"Name":"ArtistWithoutAlbums"},{"Name":"ArtistWithOneAlbumWithoutTracks"},{"Name":"CompleteArtist2"},{"Name":"CompleteArtistWith2Albums"}]}}"###
         );
 
         insta::assert_snapshot!(
-            run_query!(&runner, r#"{ findManyArtist(where: { Albums: { every: { Title: { not: { contains: "the" }}}}}) { Name }}"#),
+            run_query!(&runner, r#"{ findManyArtist(where: { Albums: { every: { Title: { not: { contains: "the" }}}}}, orderBy: { ArtistId: asc }) { Name }}"#),
             @r###"{"data":{"findManyArtist":[{"Name":"CompleteArtist"},{"Name":"ArtistWithoutAlbums"},{"Name":"CompleteArtist2"},{"Name":"CompleteArtistWith2Albums"}]}}"###
         );
 
         insta::assert_snapshot!(
-            run_query!(&runner, r#"{ findManyArtist(where: { Albums: { none: { Title: { contains: "the" }}}}) { Name }}"#),
+            run_query!(&runner, r#"{ findManyArtist(where: { Albums: { none: { Title: { contains: "the" }}}}, orderBy: { ArtistId: asc }) { Name }}"#),
             @r###"{"data":{"findManyArtist":[{"Name":"CompleteArtist"},{"Name":"ArtistWithoutAlbums"},{"Name":"CompleteArtist2"},{"Name":"CompleteArtistWith2Albums"}]}}"###
         );
 
         insta::assert_snapshot!(
-            run_query!(&runner, r#"{ findManyArtist(where: { Albums: { none: { Title: { contains: "album" }}}}) { Name }}"#),
+            run_query!(&runner, r#"{ findManyArtist(where: { Albums: { none: { Title: { contains: "album" }}}}, orderBy: { ArtistId: asc }) { Name }}"#),
             @r###"{"data":{"findManyArtist":[{"Name":"ArtistWithoutAlbums"}]}}"###
         );
 
         Ok(())
     }
 
-    #[connector_test(only(Postgres))]
+    #[connector_test(only(Postgres, KingbaseOracle))]
     async fn pg_rel1_some_filter(runner: Runner) -> TestResult<()> {
         test_data(&runner).await?;
 
@@ -149,7 +149,7 @@ mod ext_rel_filters {
         Ok(())
     }
 
-    #[connector_test(only(Postgres))]
+    #[connector_test(only(Postgres, KingbaseOracle))]
     async fn pg_rel1_every_filter(runner: Runner) -> TestResult<()> {
         test_data(&runner).await?;
 
@@ -166,7 +166,7 @@ mod ext_rel_filters {
         Ok(())
     }
 
-    #[connector_test(only(Postgres))]
+    #[connector_test(only(Postgres, KingbaseOracle))]
     async fn pg_rel1_none_filter(runner: Runner) -> TestResult<()> {
         test_data(&runner).await?;
 

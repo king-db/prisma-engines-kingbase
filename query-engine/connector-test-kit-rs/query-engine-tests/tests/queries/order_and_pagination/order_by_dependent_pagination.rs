@@ -100,6 +100,7 @@ mod order_by_dependent_pag {
             MongoDb(_)
             | Sqlite(_)
             | MySql(_)
+            | KingbaseMysql(_)
             | CockroachDb(_)
             | Vitess(Some(VitessVersion::PlanetscaleJsNapi))
             | Vitess(Some(VitessVersion::PlanetscaleJsWasm)) => vec![r#"{"data":{"findManyModelA":[{"id":1,"b":{"id":1}},{"id":2,"b":{"id":2}}]}}"#],
@@ -174,6 +175,7 @@ mod order_by_dependent_pag {
             MongoDb(_)
             | Sqlite(_)
             | MySql(_)
+            | KingbaseMysql(_)
             | CockroachDb(_)
             | Vitess(Some(VitessVersion::PlanetscaleJsNapi))
             | Vitess(Some(VitessVersion::PlanetscaleJsWasm)) => vec![r#"{"data":{"findManyModelA":[{"id":1,"b":{"c":{"id":1}}}]}}"#],
@@ -261,6 +263,7 @@ mod order_by_dependent_pag {
             MongoDb(_)
             | Sqlite(_)
             | MySql(_)
+            | KingbaseMysql(_)
             | CockroachDb(_)
             | Vitess(Some(VitessVersion::PlanetscaleJsNapi))
             | Vitess(Some(VitessVersion::PlanetscaleJsWasm)) => vec![r#"{"data":{"findManyModelA":[{"id":1,"b":{"c":{"a":{"id":3}}}},{"id":2,"b":{"c":{"a":{"id":4}}}}]}}"#],
@@ -292,7 +295,7 @@ mod order_by_dependent_pag {
                 }
               }
             }"#,
-            Postgres(_) => vec![r#"{"data":{"findManyModelA":[{"id":2,"b":{"c":{"a":{"id":4}}}},{"id":1,"b":{"c":{"a":{"id":3}}}}]}}"#],
+            Postgres(_) | KingbaseOracle(_) => vec![r#"{"data":{"findManyModelA":[{"id":2,"b":{"c":{"a":{"id":4}}}},{"id":1,"b":{"c":{"a":{"id":3}}}}]}}"#],
             // Depends on how null values are handled.
             _ => vec![
               r#"{"data":{"findManyModelA":[{"id":2,"b":{"c":{"a":{"id":4}}}},{"id":1,"b":{"c":{"a":{"id":3}}}},{"id":3,"b":null},{"id":4,"b":null}]}}"#,
