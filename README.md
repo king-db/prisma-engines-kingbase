@@ -1,6 +1,6 @@
 # Prisma 5 Engines — KingbaseES
 
-本仓库基于 Prisma Engines 5.22.0，接入金仓 KingbaseES MySQL、Oracle 两种兼容模式。应用安装和使用见配套的 [V5 框架仓库](https://github.com/king-db/prisma-orm-kingbase/tree/5.22.0_kingbase)。
+本仓库基于 Prisma Engines 5.22.0，为金仓 KingbaseES 提供模型校验、查询执行、迁移与表结构反查。应用安装和使用示例见配套的 [Prisma ORM Kingbase 仓库](https://github.com/king-db/prisma-orm-kingbase/tree/5.22.0_kingbase)。
 
 | 数据库模式      | Prisma provider   | 已验证环境      |
 | --------------- | ----------------- | --------------- |
@@ -9,13 +9,13 @@
 
 ## 适配范围
 
-- PSL：provider、原生类型、模型校验和连接器能力声明。
+- PSL：模型校验、原生类型和连接器能力声明。
 - Quaint 与 SQL 方言：连接、参数绑定、结果转换、错误映射和事务。
 - 原生 Query Engine：执行 Prisma 查询，提供独立可执行文件及 Node-API 查询引擎库。
-- 原生 Schema Engine：迁移 SQL 生成与执行、数据库结构反查。
+- 原生 Schema Engine：表结构反查、迁移 SQL 生成和执行。
 - Schema Wasm：供框架构建时使用的模型解析、校验和格式化模块。
 
-V5 的连接 URL 在 `schema.prisma` 的 datasource 中配置，使用 `prisma-client-js` 生成客户端。本仓库保留原生 Rust 查询执行架构，不使用 V7 的 Query Compiler 与 JavaScript 查询解释器。
+Prisma 5 的连接 URL 在 `schema.prisma` 的 datasource 中配置，使用 `prisma-client-js` 生成客户端。查询由原生 Rust Query Engine 执行。
 
 ## 获取源码与本地构建
 
@@ -24,17 +24,27 @@ git clone --branch 5.22.0_kingbase https://github.com/king-db/prisma-engines-kin
 cd prisma-engines-kingbase
 ```
 
-后续命令在仓库根目录执行。Rust 工具链与目标由 `rust-toolchain.toml` 指定；Linux 需 C/C++ 编译工具、`pkg-config` 和 OpenSSL 开发库。Windows 需相应 MSVC 构建环境。Wasm 打包和校验还需要 Node.js、npm、Bash、`make`、`jq`，以及与 `Cargo.lock` 版本一致的 `wasm-bindgen-cli`。
+本节及后续命令均在仓库根目录执行，使用 Bash。构建所需工具如下：
 
-构建本机平台的三种原生引擎：
+| 用途                       | 前提                                                            |
+| -------------------------- | --------------------------------------------------------------- |
+| Rust 构建和测试            | Rustup，以及仓库 `rust-toolchain.toml` 指定的工具链和目标       |
+| Linux 原生构建             | C/C++ 编译工具、OpenSSL 开发库、`pkg-config`                    |
+| Windows 原生构建           | MSVC 工具链；运行 Bash 脚本还需相应命令行环境                   |
+| Wasm 打包、校验和 npm 发布 | Node.js 22、npm、Git、Bash、`make`、`jq`                        |
+| Wasm 绑定生成              | 与 `Cargo.lock` 中 `wasm-bindgen` 版本匹配的 `wasm-bindgen-cli` |
+| 原生引擎打包与校验         | Python 3、Node.js、Git；Linux 还需 `ldd`                        |
+
+构建本机平台的三种原生引擎。先清理三个入口包的编译缓存，使产物内嵌的 Git 提交号随当前源码更新；此命令不会清理整个工作区的依赖构建缓存：
 
 ```sh
+cargo clean -p schema-engine-cli -p query-engine -p query-engine-node-api
 cargo build --release --locked \
   -p schema-engine-cli -p query-engine -p query-engine-node-api \
   --features query-engine/sql
 ```
 
-Linux 使用已安装的系统 OpenSSL 时，可先在同一终端执行 `export OPENSSL_NO_VENDOR=1`。
+Linux 已安装系统 OpenSSL 时，可在同一终端执行 `export OPENSSL_NO_VENDOR=1`，让后续构建和测试使用系统库。
 
 | 产物                | Linux                               | Windows                            |
 | ------------------- | ----------------------------------- | ---------------------------------- |
@@ -46,7 +56,7 @@ Linux 使用已安装的系统 OpenSSL 时，可先在同一终端执行 `export
 
 ## 原生引擎分发
 
-原生引擎按源码提交号和平台上传到 [KES 引擎发布仓库](https://github.com/king-db/prisma-engine-release)。框架默认下载镜像为 `https://king-db.github.io/prisma-engine-release`，目录结构保留：
+原生引擎按源码提交号和平台上传到 [KES 引擎发布仓库](https://github.com/king-db/prisma-engine-release)。框架默认下载镜像为 `https://king-db.github.io/prisma-engine-release`，目录结构为：
 
 ```text
 all_commits/<引擎提交号>/<平台>/<文件名>
@@ -65,40 +75,69 @@ python3 .github/workflows/utils/packageKingbaseArtifacts.py \
 
 Windows 构建后使用相同脚本，将 `--platform` 改为 `windows`，并使用对应平台输出目录。脚本会检查三种引擎的提交号，并生成和校验压缩包；只打包本地文件，不自动上传。
 
-维护者手动将已校验文件上传发布仓库，启用对应下载服务后确认镜像 URL 可用，再更新框架的引擎修订。当前目录布局以 Debian OpenSSL 3 和 Windows 为例，其他平台需提供各自构建产物。源码 PR 合并不会自动上传新的 KES 原生引擎。
+当前打包工具支持 Debian OpenSSL 3 和 Windows，其他平台需提供各自构建产物及打包方式。上传已校验文件并启用对应下载服务后，确认镜像 URL 可用，再更新框架的引擎修订。
 
-## Schema Wasm 打包与发布
+## Wasm 打包和 npm 发布
 
-本仓库发布 `@prisma-kb/prisma-schema-wasm`，供 V5 框架构建时使用；原生查询引擎与迁移引擎仍通过上述镜像分发。
+本仓库对外发布一个 npm 包 `@prisma-kb/engine-bundle`：
 
-设置尚未发布过的 V5 包版本，再构建和校验：
+| 产物                      | 包内入口                                      |
+| ------------------------- | --------------------------------------------- |
+| Schema 解析、校验和格式化 | `@prisma-kb/engine-bundle/prisma-schema-wasm` |
+
+Schema 模块使用 CommonJS，包内包含 JS、类型声明及 Wasm。应用安装配套的 `prisma-kb` 框架包，Wasm 包由框架维护者作为构建依赖使用。
+
+包名与 V7 相同，V5 使用 5.x 版本和 `legacy5` 标签，V7 使用 7.x 版本和 `latest` 标签。V5 包只提供 Schema Wasm，不包含 V7 的 Query Compiler。
+
+原生 Schema Engine、Query Engine 和 Node-API 查询引擎库单独按平台构建，通过上述引擎镜像分发。
+
+### 设置发布版本
+
+在同一终端设置本次版本，将占位内容替换为尚未发布的新版本号，格式为 `5.22.0-kb.N`（N 为正整数）：
 
 ```sh
-export SCHEMA_WASM_VERSION="<待发布的新版本号>"
-make check-schema-wasm-package PROFILE=release SCHEMA_WASM_VERSION="$SCHEMA_WASM_VERSION"
+export ENGINE_BUNDLE_VERSION="<待发布的新版本号>"
 ```
 
-此命令包含构建和基础校验，生成 `target/prisma-schema-wasm`，不要求提前重复运行 `make build-schema-wasm`。包名和版本可检查 `target/prisma-schema-wasm/package.json`。
+后续命令都使用这个变量。npm 已发布的版本号不能重复发布；`legacy5` 是发布标签，不会自动生成新版本号。V5 发布脚本不允许使用 `latest` 标签。
 
-登录具有发布权限的 npm 账号，先模拟再正式发布：
+### 本地打包和校验
 
 ```sh
-npm publish ./target/prisma-schema-wasm --access public --tag legacy5 --dry-run
-npm publish ./target/prisma-schema-wasm --access public --tag legacy5
+make pack-engine-package
+make verify-engine-package
 ```
 
-V5 使用 `legacy5` 标签。正式发布前还应通过该 Wasm 模块验证两种 KES provider 的模型解析；模型类型或校验行为有修改时，不应仅更新原生引擎。
+打包会构建 Schema Wasm，并检查 MySQL、Oracle 两种 KES provider 的模型解析和格式化。打包与独立校验都会在临时项目中安装本地包，检查包入口及 Wasm 加载。产物位于 `target/engine-package/prisma-kb-engine-bundle-<版本>.tgz`。
 
-## 与框架配套更新
+默认使用 release 构建。开发验证可设置 `WASM_BUILD_PROFILE=dev`，正式发布要求 release。包内通过 `prisma.enginesVersion` 和 `prisma.wasmBuildProfile` 记录源码提交和构建配置。
 
-1. 构建并上传所需平台的三种原生引擎，验证其下载 URL 与校验文件。
-2. Schema Wasm 有变化时发布新版本，更新框架 `packages/internals` 和 `packages/schema-files-loader` 的构建依赖与 lockfile。
-3. 更新框架 `packages/engines-version/package.json` 中的 `prisma.enginesVersion`，使其与镜像上已提供的源码提交一致。
-4. 构建并回归验证框架，准备和发布配套 V5 npm 包。
+### 发布
 
-只修改下载镜像地址不会更换框架固定的引擎提交，也不会改变已发布 npm 包的内容。
+登录具有 `@prisma-kb/engine-bundle` 发布权限的 npm 账号。需要先模拟发布时执行：
 
-下方保留上游开发文档供参考，KES 的构建和分发以上述说明为准。
+```sh
+NPM_DIST_TAG=legacy5 make publish-engine-package-dryrun
+```
+
+正式发布执行：
+
+```sh
+NPM_DIST_TAG=legacy5 make publish-engine-package
+```
+
+正式发布命令已包含构建、打包、隔离安装校验和 npm 发布，前面的打包、校验及模拟发布命令用于独立检查，不要求发布前逐条重复执行。
+
+### 与框架配套更新
+
+1. 从已提交的目标源码修订构建所需平台的三种原生引擎，打包上传，并确认框架使用的镜像文件及校验文件可下载。
+2. 从配套源码构建并发布新版本 `@prisma-kb/engine-bundle`，标签使用 `legacy5`。
+3. 在框架仓库更新 `scripts/kb/release-config.json` 的 `engineBundleVersion`，以及 `packages/engines-version/package.json` 中的 `prisma.enginesVersion`，核对实际产物对应的源码。Wasm 未变化时可复用已发布的配套版本。
+4. 构建并回归验证框架，再发布 `prisma-kb`，标签使用 `legacy5`。
+
+只提交引擎源码不会自动更新已发布 npm 包中的 Wasm，也不会自动更换框架使用的引擎版本。只修改下载镜像地址不会改变框架固定的引擎提交。
+
+下方保留上游开发文档供参考；KES 的构建和发布流程以上述说明为准。
 
 <details>
 <summary>上游 Prisma Engines 开发文档（英文）</summary>

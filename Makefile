@@ -125,6 +125,19 @@ check-schema-wasm-package: build-schema-wasm
 	NODE=$(shell which node) \
 	./prisma-schema-wasm/scripts/check.sh
 
+.PHONY: pack-engine-package verify-engine-package publish-engine-package-dryrun publish-engine-package
+pack-engine-package:
+	node scripts/engine-package.mjs pack
+
+verify-engine-package:
+	node scripts/engine-package.mjs verify
+
+publish-engine-package-dryrun:
+	node scripts/engine-package.mjs dry-run
+
+publish-engine-package:
+	node scripts/engine-package.mjs publish
+
 ###########################
 # Database setup commands #
 ###########################

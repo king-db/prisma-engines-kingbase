@@ -48,8 +48,8 @@ class PublicationTests(unittest.TestCase):
         (directory / (name + ".sha256")).write_text(f"{hashlib.sha256(contents).hexdigest()}  {name}\n")
         (directory / (name + ".gz.sha256")).write_text(f"{hashlib.sha256(archive).hexdigest()}  {name}.gz\n")
 
-    def publish(self, success=True):
-        result = subprocess.run(["bash", str(SCRIPT), str(self.artifacts), str(self.mirror), REVISION],
+    def publish(self, success=True, revision=REVISION, mirror=None):
+        result = subprocess.run(["bash", str(SCRIPT), str(self.artifacts), str(mirror or self.mirror), revision],
                                 capture_output=True, text=True)
         self.assertEqual(result.returncode == 0, success, result.stdout + result.stderr)
         return result
@@ -101,6 +101,15 @@ class PublicationTests(unittest.TestCase):
         for path in (self.artifacts / "windows").glob("*.sha256"):
             path.write_bytes(path.read_bytes().replace(b"\n", b"\r\n"))
         self.publish()
+
+    def test_invalid_revision_and_nested_mirror_are_rejected(self):
+        head = self.git("-C", str(self.mirror), "rev-parse", "HEAD")
+        self.publish(success=False, revision="invalid")
+        nested = self.mirror / "nested"
+        nested.mkdir()
+        result = self.publish(success=False, mirror=nested)
+        self.assertIn("root of its own Git repository", result.stderr)
+        self.assertEqual(head, self.git("-C", str(self.mirror), "rev-parse", "HEAD"))
 
 
 if __name__ == "__main__":

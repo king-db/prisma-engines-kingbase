@@ -9,6 +9,10 @@ if [[ ! "$revision" =~ ^[0-9a-f]{40}$ ]]; then
   echo 'Expected a full engine commit hash.' >&2
   exit 1
 fi
+if [[ "$(git -C "$mirror" rev-parse --show-toplevel)" != "$mirror" ]]; then
+  echo 'Mirror directory must be the root of its own Git repository.' >&2
+  exit 1
+fi
 if [[ -n "$(git -C "$mirror" status --porcelain)" ]]; then
   echo 'Mirror checkout must be clean before publishing.' >&2
   exit 1
