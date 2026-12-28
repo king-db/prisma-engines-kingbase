@@ -38,7 +38,7 @@ cd prisma-engines-kingbase
 构建本机平台的三种原生引擎。先清理三个入口包的编译缓存，使产物内嵌的 Git 提交号随当前源码更新；此命令不会清理整个工作区的依赖构建缓存：
 
 ```sh
-cargo clean -p schema-engine-cli -p query-engine -p query-engine-node-api
+cargo clean --release -p schema-engine-cli -p query-engine -p query-engine-node-api
 cargo build --release --locked \
   -p schema-engine-cli -p query-engine -p query-engine-node-api \
   --features query-engine/sql

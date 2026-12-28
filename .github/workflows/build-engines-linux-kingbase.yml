@@ -55,7 +55,7 @@ jobs:
       - name: Build Linux x64 engines
         run: |
           # Refresh version metadata for all three native engine entry crates.
-          cargo clean -p schema-engine-cli -p query-engine -p query-engine-node-api
+          cargo clean --release -p schema-engine-cli -p query-engine -p query-engine-node-api
           cargo build --release --locked -p schema-engine-cli -p query-engine -p query-engine-node-api --features query-engine/sql
 
       - name: Verify and package engines

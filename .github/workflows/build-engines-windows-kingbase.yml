@@ -49,7 +49,7 @@ jobs:
 
       - name: Build Windows x64 engines
         run: |
-          cargo clean --target x86_64-pc-windows-msvc -p schema-engine-cli -p query-engine -p query-engine-node-api
+          cargo clean --release --target x86_64-pc-windows-msvc -p schema-engine-cli -p query-engine -p query-engine-node-api
           if ($LASTEXITCODE -ne 0) { throw 'Failed to clean cached engine metadata' }
           cargo build --release --locked --target x86_64-pc-windows-msvc -p schema-engine-cli -p query-engine -p query-engine-node-api --features query-engine/sql
           if ($LASTEXITCODE -ne 0) { throw 'Engine build failed' }
